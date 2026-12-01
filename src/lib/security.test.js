@@ -122,6 +122,15 @@ test('las sesiones se crean tras verificar el PIN, caducan y se revocan', () => 
   assert.equal(send({ ...request, action: 'session' }).result, false);
 });
 
+test('admite un PIN de seis caracteres y rechaza uno más corto', () => {
+  const { send, values } = createBackend();
+  const request = { action: 'login', serviceSecret: secret, sessionToken: token };
+  values.set('ADMIN_PIN', '12345');
+  assert.match(send({ ...request, pin: '12345' }).error, /al menos 6 caracteres/);
+  values.set('ADMIN_PIN', '123456');
+  assert.equal(send({ ...request, pin: '123456' }).success, true);
+});
+
 test('limita intentos fallidos y no permite PIN sin configurar', () => {
   const { send, values } = createBackend();
   const request = { serviceSecret: secret, sessionToken: token, action: 'login' };

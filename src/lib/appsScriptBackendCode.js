@@ -42,8 +42,8 @@ function hasSession(properties, token) {
 
 function login(properties, pin, token) {
   const configuredPin = properties.getProperty('ADMIN_PIN');
-  if (!configuredPin || configuredPin.length < 8) {
-    throw new Error('Configura un PIN de administración de al menos 8 caracteres en Apps Script.');
+  if (!configuredPin || configuredPin.length < 6) {
+    throw new Error('Configura un PIN de administración de al menos 6 caracteres en Apps Script.');
   }
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
     throw new Error('Sesión de administración no válida.');

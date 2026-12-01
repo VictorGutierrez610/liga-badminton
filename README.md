@@ -32,7 +32,7 @@ La aplicación usa Astro y guarda una copia local en el navegador. La conexión 
 
 Antes de publicar esta versión, prepara y prueba el nuevo backend en un entorno de prueba. No compartas los secretos en el repositorio ni en capturas o mensajes.
 
-1. Genera un secreto aleatorio de al menos 32 caracteres y un PIN administrativo de al menos 8 caracteres. En cada proyecto Apps Script, configura en **Configuración del proyecto → Propiedades del script** las propiedades `SERVICE_SECRET` y `ADMIN_PIN`. Utiliza el mismo secreto de servicio en las hojas autorizadas.
+1. Genera un secreto aleatorio de al menos 32 caracteres y un PIN administrativo de al menos 6 caracteres. En cada proyecto Apps Script, configura en **Configuración del proyecto → Propiedades del script** las propiedades `SERVICE_SECRET` y `ADMIN_PIN`. Utiliza el mismo secreto de servicio en las hojas autorizadas.
 2. Despliega el código actualizado de Apps Script como aplicación web. En Vercel, configura las variables de entorno `APPS_SCRIPT_SERVICE_SECRET` con el mismo secreto y `APPS_SCRIPT_URLS` con las URL autorizadas, separadas por comas. Las URL deben ser implementaciones HTTPS de `script.google.com`.
 3. Despliega la aplicación y comprueba en un entorno de prueba el acceso, la lectura pública, la escritura, la sincronización y la restauración de una copia. Para probar también la función de Vercel localmente se necesita Vercel CLI y su configuración de entorno; `npm run dev` no proporciona `/api`.
 4. Al migrar producción, archiva o deshabilita **todas las implementaciones anteriores** de Apps Script que sigan accesibles y revisa los permisos de las hojas. El nuevo código no puede proteger una implementación antigua que continúe publicada.
