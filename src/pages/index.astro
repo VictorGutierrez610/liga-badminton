@@ -512,7 +512,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           ? "Mejor de 3 Sets"
           : `Mixto (3 sets desde ${j.desde})`;
     if (subTitle) {
-      subTitle.innerHTML = `<b>${formatShortDate(j.fecha)}</b> · Modalidad: <b>${j.modalidad}</b> · Formato: ${fmtText} ${j.definitiva ? '<span class="badge badge-definitiva">DEFINITIVA</span>' : '<span class="badge badge-borrador">EN CURSO</span>'}`;
+      subTitle.innerHTML = `<b>${formatShortDate(j.fecha)}</b> · Modalidad: <b>${escapeHtml(j.modalidad)}</b> · Formato: ${escapeHtml(fmtText)} ${j.definitiva ? '<span class="badge badge-definitiva">DEFINITIVA</span>' : '<span class="badge badge-borrador">EN CURSO</span>'}`;
     }
 
     const catsData = engine.getCategoriasJornada(selectedJornadaId);
