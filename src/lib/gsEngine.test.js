@@ -9,7 +9,7 @@ test('usa la URL activa de Apps Script como valor predeterminado', () => {
 
   assert.equal(
     instance.getWebAppUrl(),
-    'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec'
+    'https://script.google.com/macros/s/AKfycbzNIFK5sHB55p19NWY0LY2dtLub4oN2uxYzSDwVaSYOHwme-NvHVjbM22FlS09WwK_XLg/exec'
   );
 });
 
@@ -17,6 +17,8 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   try {
     for (const previousUrl of [
+      'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec',
+      'https://script.google.com/macros/s/AKfycbx6L87RELjMMqXSsqspBFKOFLeAmgmvoLn87AfgE67k6T4SFYixfxIHM4wNOzs1X-4aDw/exec',
       'https://script.google.com/macros/s/AKfycbzGMQlzE-e-vyUOL73hZ4OL8KA4CRBb1d7rUBu0df4uxWOLyq9t4Ws6l_LdK_PNgVlNzw/exec',
       'https://script.google.com/macros/s/AKfycbzIZxijx_DRPCR7ycYnKSSO2kugZCzBgvimcJ09N-a5HKel5xqHMt9d_wWWyl1-smkOEQ/exec',
       'https://script.google.com/macros/s/AKfycbw7rsu5xrVT06FlpZHgilAA8NZ3UkN_v1J2Id1ynHnmsEgKMy8-9meMdEq6zg1BUb2oEQ/exec',
@@ -34,7 +36,7 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
       });
 
       const instance = new BadmintonEngine();
-      const activeUrl = 'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec';
+      const activeUrl = 'https://script.google.com/macros/s/AKfycbzNIFK5sHB55p19NWY0LY2dtLub4oN2uxYzSDwVaSYOHwme-NvHVjbM22FlS09WwK_XLg/exec';
 
       assert.equal(instance.getWebAppUrl(), activeUrl);
       assert.equal(storage.get('liga_badminton_script_url'), activeUrl);
