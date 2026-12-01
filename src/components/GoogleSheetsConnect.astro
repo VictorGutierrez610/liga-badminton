@@ -27,7 +27,7 @@
           <label class="form-label" for="inputScriptUrl">URL activa de implementación de Apps Script:</label>
           <input type="url" id="inputScriptUrl" class="form-control" placeholder="https://script.google.com/macros/s/.../exec" />
           <div class="text-muted" style="font-size:11px; margin-top:4px;">
-            La URL activa aparece aquí automáticamente. Puedes copiarla desde el campo o usar el botón; también puedes sustituirla si utilizas otra implementación.
+            Solo se pueden utilizar implementaciones autorizadas en la configuración del servidor. Al cambiar de hoja tendrás que volver a iniciar sesión.
           </div>
           <div class="flex-gap" style="margin-top:8px; align-items:center;">
             <button type="button" class="btn btn-secondary btn-sm" id="btnCopyScriptUrl">
@@ -37,11 +37,6 @@
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label">PIN Admin de la Hoja:</label>
-          <input type="password" id="inputScriptPin" class="form-control" placeholder="Escribe tu PIN si lo definiste..." />
-        </div>
-
         <div id="connectionStatusBox" class="glass-card" style="margin-bottom:14px; padding:12px; font-size:13px;">
           <b>Estado:</b> <span id="connStatusBadge" class="badge badge-definitiva">Modo Local Demo</span>
         </div>
@@ -49,9 +44,6 @@
         <div class="flex-gap">
           <button class="btn btn-primary" id="btnTestAndSaveUrl">
             🔗 Probar & Guardar Conexión
-          </button>
-          <button class="btn btn-secondary" id="btnResetToLocalMode">
-            ⚙️ Usar Modo Local
           </button>
         </div>
       </div>
@@ -115,7 +107,8 @@
       <li>Reemplaza el código del archivo <code>Código.gs</code> con el código que se muestra abajo.</li>
       <li>Haz clic en <b>Desplegar</b> -&gt; <b>Nuevo despliegue</b> -&gt; Selecciona tipo <b>Aplicación Web</b>.</li>
       <li>En <i>Ejecutar como</i> pon <b>"Yo"</b> y en <i>Quién tiene acceso</i> selecciona <b>"Cualquiera"</b>.</li>
-      <li>Copia la URL del despliegue y pégala en el campo de arriba.</li>
+      <li>Configura las propiedades y los secretos del servidor siguiendo las instrucciones del proyecto.</li>
+      <li>Añade la URL del despliegue a la lista autorizada del servidor.</li>
     </ol>
 
     <div class="code-block" id="scriptCodeDisplayContainer">

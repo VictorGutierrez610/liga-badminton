@@ -48,47 +48,6 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
   }
 });
 
-test('permite lecturas públicas de Apps Script y mantiene protegidas las escrituras', () => {
-  const protectedBackend = APPS_SCRIPT_CODE.replace(
-    "const PIN_ADMIN = '';",
-    "const PIN_ADMIN = 'server-secret';"
-  );
-  const context = {};
-  runInNewContext(`${protectedBackend}\nthis.doPost = doPost;`, context);
-  context.getJornadas = () => [{ id: 'J1' }];
-  context.getSheetsRevision = () => 'revision-test';
-  context.LockService = {
-    getScriptLock: () => ({
-      waitLock() {},
-      hasLock: () => true,
-      releaseLock() {}
-    })
-  };
-  context.ContentService = {
-    MimeType: { JSON: 'application/json' },
-    createTextOutput: content => ({
-      content,
-      setMimeType() { return this; }
-    })
-  };
-
-  const readResponse = context.doPost({
-    postData: { contents: JSON.stringify({ action: 'getJornadas' }) }
-  });
-  assert.deepEqual(JSON.parse(readResponse.content), {
-    success: true,
-    result: [{ id: 'J1' }],
-    revision: 'revision-test'
-  });
-
-  const writeResponse = context.doPost({
-    postData: { contents: JSON.stringify({ action: 'crearJornada' }) }
-  });
-  assert.deepEqual(JSON.parse(writeResponse.content), {
-    error: 'PIN de administracion incorrecto.'
-  });
-});
-
 test('verifica que una jornada rotativa se haya persistido en Google Sheets', async () => {
   const instance = new BadmintonEngine();
   instance.saveState = () => {};

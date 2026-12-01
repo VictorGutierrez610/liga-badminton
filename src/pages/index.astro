@@ -93,12 +93,17 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       btn.addEventListener("click", openAdminModal);
     });
 
-    btnLogout?.addEventListener("click", () => {
-      engine.logoutAdmin();
-      updateAdminUI();
-      alert(
-        "Has salido del Modo Administrador. Ahora estás en Modo Espectador.",
-      );
+    btnLogout?.addEventListener("click", async () => {
+      try {
+        await engine.logoutAdmin();
+        updateAdminUI();
+        await engine.fetchAllFromSheets();
+        refreshCompetitionState();
+        alert("Has salido del Modo Administrador. Ahora estás en Modo Espectador.");
+      } catch (error) {
+        updateAdminUI();
+        alert(`No se pudo completar el cierre de sesión: ${error.message || error}`);
+      }
     });
 
     form?.addEventListener("submit", async (e) => {
@@ -111,14 +116,21 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       );
 
       try {
-        engine.verifyAndLoginAdmin(entered);
-        await engine.fetchSocios(); // Load remote socios after admin login
+        await engine.verifyAndLoginAdmin(entered);
+        await engine.fetchAllFromSheets();
         closeAdminModal();
         updateAdminUI();
+        refreshCompetitionState();
         alert("¡Bienvenido! Has accedido correctamente al Modo Administrador.");
       } catch (err) {
-        if (errBox) errBox.textContent = err.message || String(err);
+        updateAdminUI();
+        if (errBox) {
+          errBox.textContent = engine.isAdminSession()
+            ? `Sesión iniciada, pero no se pudieron cargar los datos: ${err.message || String(err)}`
+            : err.message || String(err);
+        }
       } finally {
+        if (pinInput) pinInput.value = "";
         stopLoading();
       }
     });
@@ -192,6 +204,8 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
   async function loadInitialRemoteData() {
     renderDataSyncNotice("Cargando los datos más recientes de Google Sheets…", "loading");
     try {
+      await engine.refreshAdminSession();
+      updateAdminUI();
       await engine.fetchAllFromSheets();
       loadJornadasVisualizer();
       if (engine.isAdminSession()) loadJornadasManager();
@@ -625,17 +639,17 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
 
         // EL BOTÓN DE ANOTAR SOLO SE RENDERIZA SI ERES ADMIN
         html += `
-          <div class="bracket-match" data-match-id="${m.id}">
+          <div class="bracket-match" data-match-id="${escapeHtml(m.id)}">
             <div class="bracket-team ${isWinA ? "winner" : ""}">
               <span class="bracket-team-name">${escapeHtml(teamAName)}</span>
-              <span class="bracket-team-score">${scoreA}</span>
+              <span class="bracket-team-score">${escapeHtml(scoreA)}</span>
             </div>
             <div class="bracket-team ${isWinB ? "winner" : ""}">
               <span class="bracket-team-name">${escapeHtml(teamBName)}</span>
-              <span class="bracket-team-score">${scoreB}</span>
+              <span class="bracket-team-score">${escapeHtml(scoreB)}</span>
             </div>
             <div class="bracket-action-bar">
-              <span class="badge ${m.estado === "Jugado" ? "badge-jugado" : m.estado === "Bye" ? "badge-bye" : "badge-pendiente"}">${m.estado}</span>
+              <span class="badge ${m.estado === "Jugado" ? "badge-jugado" : m.estado === "Bye" ? "badge-bye" : "badge-pendiente"}">${escapeHtml(m.estado)}</span>
             </div>
           </div>
         `;
@@ -683,7 +697,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       html += `
         <div class="glass-card" style="margin-bottom:16px;">
           <h4 style="color:var(--primary-light); margin-bottom:10px; font-size:15px; font-weight:700;">
-            ${isRotating ? "Clasificación individual" : `Grupo ${gName}`}
+            ${isRotating ? "Clasificación individual" : `Grupo ${escapeHtml(gName)}`}
           </h4>
           <div class="table-container">
             <table class="custom-table">
@@ -716,8 +730,8 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
             <td class="text-red">${row.P}</td>
             <td>${row.SF}</td>
             <td>${row.SC}</td>
-            <td>${row.PF}</td>
-            <td>${row.PC}</td>
+            <td>${escapeHtml(row.PF)}</td>
+            <td>${escapeHtml(row.PC)}</td>
             <td class="${row.diffPuntosGrupo < 0 ? "text-red" : "text-green"}">${row.diffPuntosGrupo > 0 ? "+" : ""}${row.diffPuntosGrupo}</td>
             <td style="font-weight:700; color:var(--accent-gold);">${row.pendiente ? "Pendiente" : row.pts ?? "—"}</td>
           </tr>
@@ -793,15 +807,15 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       // EL BOTÓN DE ANOTAR SOLO SE RENDERIZA SI ERES ADMIN
       html += `
         <tr>
-          <td><span class="badge badge-bye">${roundTxt}</span></td>
+          <td><span class="badge badge-bye">${escapeHtml(roundTxt)}</span></td>
           <td class="text-left ${m.ganador === "A" ? "text-green" : ""}" style="font-weight:${m.ganador === "A" ? "700" : "400"};">
             ${escapeHtml(m.nomA.join(" / ") || "Por determinar")}
           </td>
-          <td style="font-weight:700; color:var(--primary-light); font-size:14px;">${scoreTxt}</td>
+          <td style="font-weight:700; color:var(--primary-light); font-size:14px;">${escapeHtml(scoreTxt)}</td>
           <td class="text-left ${m.ganador === "B" ? "text-green" : ""}" style="font-weight:${m.ganador === "B" ? "700" : "400"};">
             ${escapeHtml(m.nomB.join(" / ") || "Por determinar")}
           </td>
-          <td><span class="badge ${m.estado === "Jugado" ? "badge-jugado" : m.estado === "Bye" ? "badge-bye" : "badge-pendiente"}">${m.estado}</span></td>
+          <td><span class="badge ${m.estado === "Jugado" ? "badge-jugado" : m.estado === "Bye" ? "badge-bye" : "badge-pendiente"}">${escapeHtml(m.estado)}</span></td>
         </tr>
       `;
     });
@@ -822,11 +836,11 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           </div>
           <div class="match-result-team ${m.ganador === "A" ? "winner" : ""}">
             <span>${escapeHtml(teamA)}</span>
-            <strong>${m.sets?.length ? m.sets.map((set) => set[0]).join(" ") : "—"}</strong>
+            <strong>${escapeHtml(m.sets?.length ? m.sets.map((set) => set[0]).join(" ") : "—")}</strong>
           </div>
           <div class="match-result-team ${m.ganador === "B" ? "winner" : ""}">
             <span>${escapeHtml(teamB)}</span>
-            <strong>${m.sets?.length ? m.sets.map((set) => set[1]).join(" ") : "—"}</strong>
+            <strong>${escapeHtml(m.sets?.length ? m.sets.map((set) => set[1]).join(" ") : "—")}</strong>
           </div>
           <div class="match-result-score">Resultado: ${escapeHtml(scoreTxt)}</div>
         </article>
@@ -2281,7 +2295,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       if (statusOverview) {
         statusOverview.innerHTML = `
           <div class="badge badge-definitiva" style="font-size:13px; padding:6px 12px; width:100%; justify-content:center;">
-            ${detail.competicion.sistema === "ROTATIVOS" ? "Parejas rotativas · Clasificación individual" : `Competición Activa: ${detail.competicion.sistema}`} (${detail.partidos.length} partidos)
+            ${detail.competicion.sistema === "ROTATIVOS" ? "Parejas rotativas · Clasificación individual" : `Competición Activa: ${escapeHtml(detail.competicion.sistema)}`} (${detail.partidos.length} partidos)
           </div>
         `;
       }
@@ -2524,12 +2538,12 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
               return `<td style="${isTop ? "background:rgba(74,222,128,0.15); color:var(--accent-green); font-weight:700;" : ""}">${j.pendientesIndices.includes(idx) ? "Pendiente" : p !== null ? p : "-"}</td>`;
             })
             .join("")}
-          <td class="text-green">${j.PG}</td>
-          <td class="text-red">${j.PP}</td>
-          <td>${j.difPartidos > 0 ? "+" : ""}${j.difPartidos}</td>
-          <td>${j.PF}</td>
-          <td>${j.PC}</td>
-          <td>${j.difPuntos > 0 ? "+" : ""}${j.difPuntos}</td>
+          <td class="text-green">${escapeHtml(j.PG)}</td>
+          <td class="text-red">${escapeHtml(j.PP)}</td>
+          <td>${j.difPartidos > 0 ? "+" : ""}${escapeHtml(j.difPartidos)}</td>
+          <td>${escapeHtml(j.PF)}</td>
+          <td>${escapeHtml(j.PC)}</td>
+          <td>${j.difPuntos > 0 ? "+" : ""}${escapeHtml(j.difPuntos)}</td>
         </tr>
       `;
     });
@@ -2560,7 +2574,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
             <span class="rank-mobile-position ${posClass}">${player.pos}º</span>
             <div class="rank-mobile-player">
               <strong>${escapeHtml(player.nombre)}</strong>
-              <span>${player.PG} PG · ${player.PP} PP</span>
+              <span>${escapeHtml(player.PG)} PG · ${escapeHtml(player.PP)} PP</span>
             </div>
             <div class="rank-mobile-total">
               <strong>${player.total}</strong>
@@ -2570,7 +2584,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           <details class="rank-mobile-details">
             <summary>Ver jornadas y desempates</summary>
             <div class="rank-round-list">${scoredRounds || '<span class="text-muted">Sin puntos registrados</span>'}</div>
-            <p>Dif. partidos: ${player.difPartidos > 0 ? "+" : ""}${player.difPartidos} · Dif. puntos: ${player.difPuntos > 0 ? "+" : ""}${player.difPuntos}</p>
+            <p>Dif. partidos: ${player.difPartidos > 0 ? "+" : ""}${escapeHtml(player.difPartidos)} · Dif. puntos: ${player.difPuntos > 0 ? "+" : ""}${escapeHtml(player.difPuntos)}</p>
           </details>
         </article>
       `;
@@ -2705,13 +2719,11 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
   // --- Google Sheets Logic ---
   function initGoogleSheets() {
     const inputUrl = document.getElementById("inputScriptUrl");
-    const inputPin = document.getElementById("inputScriptPin");
     const displayContainer = document.getElementById(
       "scriptCodeDisplayContainer",
     );
 
     if (inputUrl) inputUrl.value = engine.getWebAppUrl();
-    if (inputPin) inputPin.value = engine.getAdminPin();
     if (displayContainer) displayContainer.textContent = APPS_SCRIPT_CODE;
 
     document
@@ -2740,24 +2752,16 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       .getElementById("btnTestAndSaveUrl")
       ?.addEventListener("click", async (event) => {
         const url = inputUrl.value.trim();
-        const pin = inputPin.value.trim();
-        const discardLocal = engine.localChangesPending && Boolean(url);
-        if (discardLocal && !confirm(
-          "Hay cambios locales pendientes. Al conectar se reemplazará la copia local con los datos remotos. ¿Continuar?",
-        )) return;
-        engine.setWebAppUrl(url);
-        engine.setAdminPin(pin);
-
         const statusBadge = document.getElementById("connStatusBadge");
         const connText = document.getElementById("connectionStatusText");
 
         if (!url) {
-          if (statusBadge) {
-            statusBadge.className = "badge badge-definitiva";
-            statusBadge.textContent = "Modo Local Demo";
-          }
-          if (connText) connText.textContent = "Modo Local (Demostración)";
-          alert("Configurado en Modo Local.");
+          alert("Introduce una URL autorizada en la configuración del servidor.");
+          return;
+        }
+        const changingUrl = url !== engine.getWebAppUrl();
+        if (changingUrl && engine.localChangesPending) {
+          alert("Resuelve los cambios locales pendientes antes de cambiar de hoja.");
           return;
         }
 
@@ -2766,7 +2770,19 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           "Probando conexión…",
         );
         try {
-          await engine.fetchAllFromSheets({ discardLocal });
+          if (changingUrl) {
+            const response = await fetch("/api", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "getJornadas", url }),
+            });
+            const result = await response.json();
+            if (!response.ok || result.error) throw new Error(result.error || "No se pudo comprobar la hoja.");
+            await engine.logoutAdmin();
+            engine.setWebAppUrl(url);
+            updateAdminUI();
+          }
+          await engine.fetchAllFromSheets();
           if (statusBadge) {
             statusBadge.className = "badge badge-definitiva";
             statusBadge.textContent = "Conectado a Google Sheets";
@@ -2776,7 +2792,9 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           loadJornadasVisualizer();
           renderRankingsTable();
           renderDataSyncNotice("Datos cargados desde Google Sheets.", "success");
-          alert("¡Conexión con Google Sheets verificada correctamente!");
+          alert(changingUrl
+            ? "Conexión verificada. Inicia sesión de nuevo para administrar esta hoja."
+            : "¡Conexión con Google Sheets verificada correctamente!");
         } catch (e) {
           if (statusBadge) {
             statusBadge.className = "badge badge-borrador";
@@ -3000,7 +3018,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
   }
 
   function escapeHtml(str) {
-    return String(str || "")
+    return String(str ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")

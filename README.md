@@ -26,7 +26,20 @@ npm run build
 npm run preview
 ```
 
-La aplicación usa Astro y guarda datos localmente en el navegador. Para sincronizarlos con Google Sheets, configura la URL de despliegue y el PIN de Apps Script en la sección **Conexión Google Sheets**.
+La aplicación usa Astro y guarda una copia local en el navegador. La conexión con Google Sheets y la autenticación administrativa pasan por una función de Vercel; `astro dev` por sí solo sirve la interfaz, pero no ejecuta esa función.
+
+## Configuración de seguridad y despliegue
+
+Antes de publicar esta versión, prepara y prueba el nuevo backend en un entorno de prueba. No compartas los secretos en el repositorio ni en capturas o mensajes.
+
+1. Genera un secreto aleatorio de al menos 32 caracteres y un PIN administrativo de al menos 8 caracteres. En cada proyecto Apps Script, configura en **Configuración del proyecto → Propiedades del script** las propiedades `SERVICE_SECRET` y `ADMIN_PIN`. Utiliza el mismo secreto de servicio en las hojas autorizadas.
+2. Despliega el código actualizado de Apps Script como aplicación web. En Vercel, configura las variables de entorno `APPS_SCRIPT_SERVICE_SECRET` con el mismo secreto y `APPS_SCRIPT_URLS` con las URL autorizadas, separadas por comas. Las URL deben ser implementaciones HTTPS de `script.google.com`.
+3. Despliega la aplicación y comprueba en un entorno de prueba el acceso, la lectura pública, la escritura, la sincronización y la restauración de una copia. Para probar también la función de Vercel localmente se necesita Vercel CLI y su configuración de entorno; `npm run dev` no proporciona `/api`.
+4. Al migrar producción, archiva o deshabilita **todas las implementaciones anteriores** de Apps Script que sigan accesibles y revisa los permisos de las hojas. El nuevo código no puede proteger una implementación antigua que continúe publicada.
+
+La sesión usa una cookie HttpOnly, SameSite y, en HTTPS, Secure; caduca a las ocho horas y se revoca al cerrar sesión. Cinco intentos de PIN fallidos bloquean temporalmente los accesos durante 15 minutos para todos los administradores de esa hoja. El registro del script incluye operaciones y revisiones, sin PIN ni datos completos. Como el PIN es compartido, no permite atribuir los cambios a una persona concreta.
+
+La lectura pública incluye únicamente los socios que aparecen en inscripciones o partidos, con los datos necesarios para los rankings y las parejas rotativas. El directorio completo solo se entrega con sesión administrativa. Las copias locales pendientes pueden contener datos administrativos y deben protegerse en dispositivos compartidos.
 
 ## Pruebas y Apps Script
 
@@ -39,7 +52,9 @@ npm run sync:apps-script
 
 El backend devuelve una revisión de los datos y exige esa revisión en las operaciones de escritura. Por ello, sincronizar requiere una conexión al backend actualizado y haber cargado primero los datos remotos. Si la revisión cambió, la aplicación rechaza la escritura para evitar sobrescribir cambios concurrentes; hay que recargar y revisar antes de volver a intentarlo. La sincronización completa valida el contenido y trata de restaurar las filas previas si falla una escritura.
 
-Las lecturas de jornadas y partidos son públicas para que el modo espectador funcione sin depender de datos guardados en el navegador. Las escrituras siguen comprobando `PIN_ADMIN` cuando está configurado. Al actualizar Apps Script, conserva el PIN existente en esa constante y despliega una nueva versión de la implementación web; cambiar el dominio no comparte el almacenamiento local del navegador entre los dos dominios.
+Antes de migrar, comprueba también una copia de los datos históricos. Se conservan partidos antiguos sin competición o sin lista de inscritos; si existe una lista, los participantes deben figurar en ella. La sincronización y la restauración rechazan partidos sin jornada y resultados incompatibles con su formato. Esos datos pueden seguir consultándose, pero habrá que corregirlos antes de sincronizar o restaurar la copia. Guarda una copia externa antes de hacer cualquier corrección.
+
+Las jornadas y partidos siguen siendo públicos a través de la función de Vercel, pero Apps Script exige el secreto de servicio incluso para las lecturas. Las escrituras requieren además una sesión administrativa válida. Cambiar el dominio no comparte el almacenamiento local del navegador entre los dos dominios; para cambiar de hoja primero hay que resolver los cambios locales pendientes y volver a iniciar sesión.
 
 Los desempates de grupos vigentes son, en este orden: victorias, diferencia de sets, diferencia de puntos y nombre. Las clasificaciones se muestran como provisionales mientras haya partidos de grupo pendientes.
 

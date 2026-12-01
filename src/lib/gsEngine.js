@@ -82,18 +82,7 @@ function normalizeRankingName(value) {
     .replace(/\s+/g, ' ');
 }
 
-export const INITIAL_SOCIOS = [
-  { id: '1', nombre: 'Molaye', apellidos: 'Mohamed Ahid', sexo: 'M', categoria: 'B' },
-  { id: '2', nombre: 'Darío', apellidos: 'Dámaso', sexo: 'M', categoria: 'A' },
-  { id: '3', nombre: 'Pedro', apellidos: 'Alonso', sexo: 'M', categoria: 'A' },
-  { id: '4', nombre: 'Nicolas', apellidos: 'Charles', sexo: 'M', categoria: 'A' },
-  { id: '5', nombre: 'Samuel', apellidos: 'Tarife', sexo: 'M', categoria: 'A' },
-  { id: '6', nombre: 'Carlos', apellidos: 'Roger', sexo: 'M', categoria: 'B' },
-  { id: '7', nombre: 'Marta', apellidos: 'Siverio', sexo: 'F', categoria: 'A' },
-  { id: '8', nombre: 'Roberto', apellidos: 'Siverio', sexo: 'M', categoria: 'B' },
-  { id: '21', nombre: 'Víctor', apellidos: 'Arrocha', sexo: 'M', categoria: 'B' },
-  { id: '40', nombre: 'Víctor', apellidos: 'Gutiérrez', sexo: 'M', categoria: 'B' }
-];
+export const INITIAL_SOCIOS = [];
 
 export const INITIAL_JORNADAS = [];
 
@@ -101,7 +90,7 @@ export class BadmintonEngine {
   constructor() {
     this.storageKey = 'liga_badminton_data_v2';
     this.webAppUrlKey = 'liga_badminton_script_url';
-    this.pinKey = 'liga_badminton_admin_pin';
+    this.adminSession = false;
     this.socios = [];
     this.jornadas = [];
     this.inscritos = {};
@@ -112,6 +101,10 @@ export class BadmintonEngine {
     this.localChangesPending = false;
     this.lastSyncStatus = 'unknown';
     this.lastRemoteError = '';
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem('liga_badminton_admin_pin');
+    }
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('liga_badminton_is_admin');
     this.loadState();
   }
 
@@ -179,6 +172,7 @@ export class BadmintonEngine {
   }
 
   setWebAppUrl(url) {
+    if (url !== this.getWebAppUrl()) this.adminSession = false;
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(this.webAppUrlKey, url);
     }
@@ -187,60 +181,43 @@ export class BadmintonEngine {
     this.saveState();
   }
 
-  getAdminPin() {
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(this.pinKey) || '';
-    }
-    return '';
-  }
-
-  setAdminPin(pin) {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(this.pinKey, pin);
-    }
-  }
-
   // --- Sesión de Administración ---
   isAdminSession() {
-    if (typeof sessionStorage !== 'undefined') {
-      return sessionStorage.getItem('liga_badminton_is_admin') === 'true';
-    }
-    return false;
+    return this.adminSession;
   }
 
-  setAdminSession(active) {
-    if (typeof sessionStorage !== 'undefined') {
-      if (active) {
-        sessionStorage.setItem('liga_badminton_is_admin', 'true');
-      } else {
-        sessionStorage.removeItem('liga_badminton_is_admin');
-      }
+  async requestGateway(action, payload = {}) {
+    const response = await fetch('/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, action, url: this.getWebAppUrl() })
+    });
+    const data = await response.json();
+    if (!response.ok || data.error) {
+      throw new Error(data.error || `Error HTTP ${response.status}`);
     }
+    return data;
   }
 
-  verifyAndLoginAdmin(enteredPin) {
+  async verifyAndLoginAdmin(enteredPin) {
     const pinStr = String(enteredPin || '').trim();
     if (!pinStr) {
       throw new Error('Por favor, introduce el PIN de administración.');
     }
-
-    const savedPin = this.getAdminPin();
-    if (!savedPin) {
-      this.setAdminPin(pinStr);
-      this.setAdminSession(true);
-      return true;
-    }
-
-    if (pinStr === savedPin) {
-      this.setAdminSession(true);
-      return true;
-    } else {
-      throw new Error('PIN de administración incorrecto.');
-    }
+    await this.requestGateway('login', { pin: pinStr });
+    this.adminSession = true;
+    return true;
   }
 
-  logoutAdmin() {
-    this.setAdminSession(false);
+  async refreshAdminSession() {
+    const result = await this.requestGateway('session');
+    this.adminSession = result.authenticated === true;
+    return this.adminSession;
+  }
+
+  async logoutAdmin() {
+    await this.requestGateway('logout');
+    this.adminSession = false;
   }
 
   // --- Conexión remota con Google Apps Script ---
@@ -273,16 +250,15 @@ export class BadmintonEngine {
       return null;
     }
 
-    const pin = this.getAdminPin();
     try {
-      const response = await fetch(url, {
+      const response = await fetch('/api', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...payload,
           action,
-          pin,
+          url,
           ...(isMutation ? { expectedRevision: this.remoteRevision } : {}),
-          ...payload
         })
       });
       const responseText = await response.text();
@@ -301,6 +277,10 @@ export class BadmintonEngine {
       }
       if (!response.ok || data.error || data.success === false) {
         throw new Error(data.error || `Error HTTP ${response.status}`);
+      }
+      if (action === 'getAllData' && this.adminSession && data.authenticated === false) {
+        this.adminSession = false;
+        throw new Error('La sesión de administración ha caducado. Vuelve a iniciar sesión.');
       }
       if (isMutation && typeof data.revision === 'string') this.remoteRevision = data.revision;
       else if (isMutation && typeof data.result?.revision === 'string') this.remoteRevision = data.result.revision;
@@ -1291,6 +1271,8 @@ export class BadmintonEngine {
         Number(actualMatch.orden || 0) === Number(expectedMatch.orden || 0) &&
         actualMatch.estado === expectedMatch.estado &&
         actualMatch.ganador === expectedMatch.ganador &&
+        String(actualMatch.formato || '') === String(expectedMatch.formato || '') &&
+        Number(actualMatch.puntosSet || 0) === Number(expectedMatch.puntosSet || 0) &&
         sameParticipants(actualMatch.idsA || [], expectedMatch.idsA || []) &&
         sameNames(actualMatch.nomA || [], expectedMatch.nomA || []) &&
         sameParticipants(actualMatch.idsB || [], expectedMatch.idsB || []) &&

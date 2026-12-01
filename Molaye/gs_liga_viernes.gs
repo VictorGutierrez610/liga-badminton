@@ -12,27 +12,331 @@
 // =====================================================================
 
 const SHEET_ID = '1RObAcHR-AiaMx_b7wSvXRaDop_x4htuKIHiLdZr3m8Y';
-const PIN_ADMIN = ''; // Estipulada por la administración
+
+function secureEqual(left, right) {
+  const a = String(left || '');
+  const b = String(right || '');
+  let difference = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    difference |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return difference === 0;
+}
+
+function sessionKey(token) {
+  return 'SESSION_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, token, Utilities.Charset.UTF_8
+  ));
+}
+
+function hasSession(properties, token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+  const key = sessionKey(token);
+  const expires = Number(properties.getProperty(key));
+  if (!expires || expires <= Date.now()) {
+    if (expires) properties.deleteProperty(key);
+    return false;
+  }
+  return true;
+}
+
+function login(properties, pin, token) {
+  const configuredPin = properties.getProperty('ADMIN_PIN');
+  if (!configuredPin || configuredPin.length < 8) {
+    throw new Error('Configura un PIN de administración de al menos 8 caracteres en Apps Script.');
+  }
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    throw new Error('Sesión de administración no válida.');
+  }
+  const now = Date.now();
+  const blockedUntil = Number(properties.getProperty('LOGIN_BLOCKED_UNTIL')) || 0;
+  if (blockedUntil > now) throw new Error('Demasiados intentos. Espera 15 minutos antes de volver a intentarlo.');
+  const windowStart = Number(properties.getProperty('LOGIN_WINDOW_START')) || 0;
+  let attempts = now - windowStart < 15 * 60 * 1000
+    ? Number(properties.getProperty('LOGIN_ATTEMPTS')) || 0
+    : 0;
+  if (!secureEqual(pin, configuredPin)) {
+    attempts++;
+    properties.setProperties({
+      LOGIN_WINDOW_START: String(attempts === 1 ? now : windowStart),
+      LOGIN_ATTEMPTS: String(attempts),
+      LOGIN_BLOCKED_UNTIL: String(attempts >= 5 ? now + 15 * 60 * 1000 : 0)
+    });
+    console.warn('Acceso administrativo rechazado.');
+    throw new Error(attempts >= 5
+      ? 'Demasiados intentos. Espera 15 minutos antes de volver a intentarlo.'
+      : 'PIN de administración incorrecto.');
+  }
+  properties.deleteProperty('LOGIN_WINDOW_START');
+  properties.deleteProperty('LOGIN_ATTEMPTS');
+  properties.deleteProperty('LOGIN_BLOCKED_UNTIL');
+  Object.entries(properties.getProperties()).forEach(([key, expires]) => {
+    if (key.indexOf('SESSION_') === 0 && Number(expires) <= now) properties.deleteProperty(key);
+  });
+  properties.setProperty(sessionKey(token), String(now + 8 * 60 * 60 * 1000));
+  console.log('Sesión administrativa iniciada.');
+}
+
+function publicData(data) {
+  const participantIds = new Set();
+  Object.values(data.inscritos).forEach(list => list.forEach(participant =>
+    (participant.ids || []).forEach(id => participantIds.add(String(id)))
+  ));
+  data.partidos.forEach(match =>
+    [...(match.idsA || []), ...(match.idsB || [])].forEach(id => participantIds.add(String(id)))
+  );
+  return {
+    ...data,
+    socios: data.socios.filter(socio => participantIds.has(String(socio.id))).map(socio => ({
+      id: socio.id, nombre: socio.nombre, apellidos: socio.apellidos, sexo: socio.sexo
+    })),
+    competiciones: Object.fromEntries(Object.entries(data.competiciones).map(([key, competition]) => [
+      key, { ...competition, puntosPrecalculados: {} }
+    ]))
+  };
+}
+
+function validateSafeValues(value) {
+  if (typeof value === 'string' && /^\s*=/.test(value)) {
+    throw new Error('Los datos no pueden contener fórmulas de hoja de cálculo.');
+  }
+  if (Array.isArray(value)) value.forEach(validateSafeValues);
+  else if (value && typeof value === 'object') Object.values(value).forEach(validateSafeValues);
+}
+
+function requireId(value, label) {
+  if ((typeof value !== 'string' && typeof value !== 'number') || !String(value).trim()) {
+    throw new Error('Falta un identificador válido para ' + label + '.');
+  }
+}
+
+function validateMatch(match, jornada) {
+  if (!match || typeof match !== 'object' || Array.isArray(match)) throw new Error('El partido no es válido.');
+  requireId(match.id, 'el partido');
+  requireId(match.jornada, 'la jornada del partido');
+  requireId(match.categoria, 'la categoría del partido');
+  requireId(match.ronda, 'la ronda del partido');
+  if (!['Pendiente', 'Jugado', 'Bye'].includes(match.estado)) throw new Error('El estado del partido no es válido.');
+  if (!Array.isArray(match.idsA) || !Array.isArray(match.idsB) ||
+      !Array.isArray(match.nomA) || !Array.isArray(match.nomB) || !Array.isArray(match.sets)) {
+    throw new Error('Los participantes o los sets del partido no son válidos.');
+  }
+  const ids = [...match.idsA, ...match.idsB].map(String);
+  if (ids.some(id => !id.trim()) || new Set(ids).size !== ids.length) {
+    throw new Error('Un participante aparece más de una vez en el partido.');
+  }
+  if (match.sets.length > 3 || match.sets.some(set =>
+    !Array.isArray(set) || set.length !== 2 ||
+    set.some(score => !Number.isInteger(score) || score < 0 || score > 50)
+  )) throw new Error('Los sets del partido no son válidos.');
+  if (!['', 'A', 'B'].includes(match.ganador || '')) throw new Error('El ganador del partido no es válido.');
+  if (match.estado === 'Jugado' && (!match.idsA.length || !match.idsB.length || !match.sets.length ||
+      !['A', 'B'].includes(match.ganador))) {
+    throw new Error('Un partido jugado debe tener participantes, sets y ganador.');
+  }
+  if (match.estado === 'Jugado') {
+    if (!jornada || String(jornada.id) !== String(match.jornada)) throw new Error('No se encuentra la jornada del partido.');
+    if (validarResultado(match, match.sets, jornada) !== match.ganador) {
+      throw new Error('El ganador no coincide con el marcador del partido.');
+    }
+  }
+}
+
+function validateMatchParticipants(match, inscritos, allowMissing) {
+  const key = String(match.jornada) + '_' + match.categoria;
+  const participants = inscritos[key];
+  if (!participants && allowMissing) return;
+  if (!Array.isArray(participants)) throw new Error('No hay inscritos para el partido ' + match.id + '.');
+  const allowed = new Set(participants.flatMap(participant => (participant.ids || []).map(String)));
+  if ([...match.idsA, ...match.idsB].some(id => !allowed.has(String(id)))) {
+    throw new Error('El partido ' + match.id + ' contiene participantes no inscritos.');
+  }
+}
+
+function validateMutation(action, request) {
+  const { serviceSecret, sessionToken, pin, ...payload } = request;
+  validateSafeValues(payload);
+  if (['guardarJornadaDefinitiva', 'borrarJornada', 'anadirInscrito', 'quitarInscrito',
+       'crearCompeticion', 'actualizarCompeticionRotativos', 'borrarCompeticion'].includes(action)) {
+    requireId(request.idJornada, 'la jornada');
+  }
+  if (['anadirInscrito', 'quitarInscrito', 'crearCompeticion',
+       'actualizarCompeticionRotativos', 'borrarCompeticion'].includes(action)) {
+    requireId(request.categoria, 'la categoría');
+  }
+  if (['guardarResultado', 'borrarResultado'].includes(action)) requireId(request.idPartido, 'el partido');
+  if (action === 'crearJornada') {
+    const jornada = request.jornada;
+    if (!jornada || typeof jornada !== 'object') throw new Error('La jornada no es válida.');
+    requireId(jornada.id, 'la jornada');
+    const date = new Date(String(jornada.fecha) + 'T12:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(jornada.fecha)) ||
+        Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== String(jornada.fecha) ||
+        !['Individual', 'Dobles', 'Dobles mixtos'].includes(jornada.modalidad) ||
+        !['UNO', 'TRES', 'MIXTO'].includes(jornada.formato) ||
+        !Number.isInteger(Number(jornada.puntosSet)) ||
+        Number(jornada.puntosSet) < 1 || Number(jornada.puntosSet) > 50) {
+      throw new Error('La configuración de la jornada no es válida.');
+    }
+  }
+  if (action === 'anadirInscrito') {
+    if (!Array.isArray(request.ids) || !request.ids.length || request.ids.length > 2 ||
+        !Array.isArray(request.nombres) || request.nombres.length !== request.ids.length) {
+      throw new Error('Los datos del inscrito no son válidos.');
+    }
+    request.ids.forEach(id => requireId(id, 'el inscrito'));
+    if (new Set(request.ids.map(String)).size !== request.ids.length) throw new Error('El inscrito está duplicado.');
+    const data = getAllData();
+    const key = String(request.idJornada) + '_' + request.categoria;
+    if (!data.jornadas.some(jornada => String(jornada.id) === String(request.idJornada))) {
+      throw new Error('No se encuentra la jornada de la inscripción.');
+    }
+    if (data.competiciones[key]) throw new Error('No se pueden añadir inscritos a una competición creada.');
+    const knownSocios = new Set(data.socios.map(socio => String(socio.id)));
+    if (request.ids.some(id => !knownSocios.has(String(id)))) throw new Error('Hay jugadores que no constan como socios.');
+    request.ids.forEach((id, index) => {
+      const socio = data.socios.find(item => String(item.id) === String(id));
+      const nombre = (String(socio.nombre || '') + ' ' + String(socio.apellidos || '')).trim();
+      if (request.nombres[index] !== nombre) throw new Error('El nombre del inscrito no coincide con el directorio de socios.');
+    });
+    const existing = new Set((data.inscritos[key] || []).flatMap(participant => (participant.ids || []).map(String)));
+    if (request.ids.some(id => existing.has(String(id)))) throw new Error('Un jugador ya está inscrito en esta categoría.');
+  }
+  if (action === 'quitarInscrito') requireId(request.idPart, 'el inscrito');
+  if (action === 'borrarJornada') {
+    const jornada = getJornadas().find(item => String(item.id) === String(request.idJornada));
+    if (!jornada) throw new Error('No se encuentra la jornada.');
+    if (jornada.definitiva) throw new Error('No se puede borrar una jornada definitiva.');
+  }
+  if (action === 'guardarResultado') {
+    const data = getAllData();
+    const storedMatch = data.partidos.find(item => String(item.id) === String(request.idPartido));
+    const match = storedMatch || request.partido;
+    if (!match || String(match.id) !== String(request.idPartido)) throw new Error('No se encuentra el partido.');
+    validateMatchParticipants(match, data.inscritos, !!storedMatch);
+    if (!storedMatch && !data.competiciones[String(match.jornada) + '_' + match.categoria]) {
+      throw new Error('El partido no corresponde a una competición existente.');
+    }
+  }
+  if (['crearCompeticion', 'actualizarCompeticionRotativos', 'guardarPartidos'].includes(action)) {
+    if (!Array.isArray(request.partidos) || !request.partidos.length) throw new Error('No se recibieron partidos válidos.');
+    const ids = new Set();
+    const data = getAllData();
+    request.partidos.forEach(match => {
+      validateMatch(match, data.jornadas.find(jornada => String(jornada.id) === String(match && match.jornada)));
+      const storedMatch = action === 'guardarPartidos' && data.partidos.find(item =>
+        String(item.id) === String(match.id) && String(item.jornada) === String(match.jornada) &&
+        item.categoria === match.categoria
+      );
+      validateMatchParticipants(match, data.inscritos, !!storedMatch);
+      if (action === 'guardarPartidos' && !storedMatch &&
+          !data.competiciones[String(match.jornada) + '_' + match.categoria]) {
+        throw new Error('El partido no corresponde a una competición existente.');
+      }
+      if (ids.has(String(match.id))) throw new Error('Hay partidos con identificadores duplicados.');
+      ids.add(String(match.id));
+      if (action !== 'guardarPartidos' &&
+          (String(match.jornada) !== String(request.idJornada) || match.categoria !== request.categoria)) {
+        throw new Error('Los partidos no corresponden a la jornada y categoría indicadas.');
+      }
+    });
+    if (action !== 'guardarPartidos' && (!request.cfg || typeof request.cfg !== 'object' ||
+        !['LIGA', 'GRUPOS', 'ELIM', 'ROTATIVOS'].includes(request.cfg.sistema))) {
+      throw new Error('La configuración de la competición no es válida.');
+    }
+  }
+  if (action === 'syncAll') validateSnapshot(request.data);
+}
+
+function validateSnapshot(data) {
+  if (!data || !Array.isArray(data.socios) || !Array.isArray(data.jornadas) ||
+      !Array.isArray(data.partidos) || !data.inscritos || Array.isArray(data.inscritos) ||
+      typeof data.inscritos !== 'object' || !data.competiciones ||
+      Array.isArray(data.competiciones) || typeof data.competiciones !== 'object') {
+    throw new Error('El conjunto de datos para sincronizar no tiene un formato válido.');
+  }
+  const uniqueIds = (records, label) => {
+    const ids = new Set();
+    records.forEach(record => {
+      if (!record || typeof record !== 'object') throw new Error('Registro no válido: ' + label + '.');
+      requireId(record.id, label);
+      const id = String(record.id);
+      if (ids.has(id)) throw new Error('Identificador duplicado en ' + label + ': ' + id);
+      ids.add(id);
+    });
+    return ids;
+  };
+  uniqueIds(data.socios, 'socios');
+  const jornadaIds = uniqueIds(data.jornadas, 'jornadas');
+  uniqueIds(data.partidos, 'partidos');
+  Object.entries(data.inscritos).forEach(([key, participants]) => {
+    const separator = key.indexOf('_');
+    if (separator < 1 || !jornadaIds.has(key.slice(0, separator)) || !key.slice(separator + 1) ||
+        !Array.isArray(participants)) throw new Error('Lista de inscritos no válida: ' + key);
+    uniqueIds(participants, 'inscritos de ' + key);
+    participants.forEach(participant => {
+      if (!Array.isArray(participant.ids) || !participant.ids.length ||
+          !Array.isArray(participant.nombres) || participant.nombres.length !== participant.ids.length) {
+        throw new Error('Inscripción no válida en ' + key);
+      }
+      participant.ids.forEach(id => requireId(id, 'el inscrito'));
+    });
+  });
+  Object.entries(data.competiciones).forEach(([key, competition]) => {
+    const separator = key.indexOf('_');
+    if (separator < 1 || !jornadaIds.has(key.slice(0, separator)) || !key.slice(separator + 1) ||
+        !competition || !['LIGA', 'GRUPOS', 'ELIM', 'ROTATIVOS'].includes(competition.sistema)) {
+      throw new Error('Competición no válida: ' + key);
+    }
+  });
+  data.partidos.forEach(match => {
+    validateMatch(match, data.jornadas.find(jornada => String(jornada.id) === String(match && match.jornada)));
+    if (!jornadaIds.has(String(match.jornada))) throw new Error('El partido ' + match.id + ' no tiene jornada válida.');
+    validateMatchParticipants(match, data.inscritos, true);
+  });
+}
 
 function doPost(e) {
   let lock = null;
+  let action = '';
+  let previousRevision = '';
   try {
     const request = JSON.parse(e.postData.contents);
-    const action  = request.action;
-    const pin     = request.pin || '';
-    const readActions = ['getSocios', 'getJornadas', 'getAllData'];
-
-    if (readActions.indexOf(action) === -1 && PIN_ADMIN && String(pin) !== String(PIN_ADMIN)) {
-      return responseJSON({ error: 'PIN de administracion incorrecto.' });
+    action = request.action;
+    const properties = PropertiesService.getScriptProperties();
+    const serviceSecret = properties.getProperty('SERVICE_SECRET');
+    if (!serviceSecret || serviceSecret.length < 32 || !secureEqual(request.serviceSecret, serviceSecret)) {
+      throw new Error('Acceso al servidor no autorizado.');
     }
 
     lock = LockService.getScriptLock();
     lock.waitLock(30000);
 
+    if (action === 'login') {
+      login(properties, request.pin, request.sessionToken);
+      return responseJSON({ success: true, result: true });
+    }
+    if (action === 'logout') {
+      if (hasSession(properties, request.sessionToken)) properties.deleteProperty(sessionKey(request.sessionToken));
+      console.log('Sesión administrativa cerrada.');
+      return responseJSON({ success: true, result: true });
+    }
+    if (action === 'session') {
+      return responseJSON({ success: true, result: hasSession(properties, request.sessionToken) });
+    }
+    const readActions = ['getJornadas', 'getAllData'];
+    const authenticated = hasSession(properties, request.sessionToken);
+    if (readActions.indexOf(action) === -1 && !authenticated) {
+      throw new Error('La sesión de administración no es válida o ha caducado.');
+    }
+
     if (readActions.indexOf(action) === -1) {
-      const actualRevision = getSheetsRevision();
-      if (!request.expectedRevision || String(request.expectedRevision) !== actualRevision) {
-        throw new Error('Los datos de Google Sheets cambiaron desde la última carga. Vuelve a cargar los datos y revisa los cambios antes de sincronizar.');
+      if (action !== 'getSocios') {
+        previousRevision = getSheetsRevision();
+        if (!request.expectedRevision || String(request.expectedRevision) !== previousRevision) {
+          throw new Error('Los datos de Google Sheets cambiaron desde la última carga. Vuelve a cargar los datos y revisa los cambios antes de sincronizar.');
+        }
+        validateMutation(action, request);
       }
     }
 
@@ -40,7 +344,7 @@ function doPost(e) {
 
     if      (action === 'getSocios')               result = getSocios();
     else if (action === 'getJornadas')             result = getJornadas();
-    else if (action === 'getAllData')              result = getAllData();
+    else if (action === 'getAllData')              result = authenticated ? getAllData() : publicData(getAllData());
     else if (action === 'crearJornada')            result = crearJornada(request.jornada);
     else if (action === 'guardarJornadaDefinitiva')result = guardarJornadaDefinitiva(request.idJornada);
     else if (action === 'borrarJornada')           result = borrarJornada(request.idJornada);
@@ -55,8 +359,13 @@ function doPost(e) {
     else if (action === 'syncAll')                 result = syncAll(request.data, request.expectedRevision);
     else return responseJSON({ error: 'Accion no valida: ' + action });
 
-    return responseJSON({ success: true, result, revision: getSheetsRevision() });
+    const revision = getSheetsRevision();
+    if (readActions.indexOf(action) === -1 && action !== 'getSocios') {
+      console.log(JSON.stringify({ event: 'admin_mutation', action, before: previousRevision, after: revision }));
+    }
+    return responseJSON({ success: true, result, revision, authenticated });
   } catch (err) {
+    console.error(JSON.stringify({ event: 'request_rejected', action: String(action).slice(0, 100) }));
     return responseJSON({ error: err.message || String(err) });
   } finally {
     if (lock && lock.hasLock()) lock.releaseLock();
@@ -496,13 +805,13 @@ function borrarCompeticion(idJornada, categoria) {
   return true;
 }
 
-function validarResultado(partido, sets) {
+function validarResultado(partido, sets, jornadaOverride) {
   if (!Array.isArray(sets) || sets.length < 1 || sets.length > 3)
     throw new Error('Introduce entre uno y tres sets completos.');
   if (!partido || !partido.idsA || !partido.idsA.length || !partido.idsB || !partido.idsB.length)
     throw new Error('No se puede puntuar un enfrentamiento sin dos participantes.');
 
-  const jornada = getJornadas().find(j => String(j.id) === String(partido.jornada));
+  const jornada = jornadaOverride || getJornadas().find(j => String(j.id) === String(partido.jornada));
   if (!jornada) throw new Error('No se encuentra la jornada del partido.');
   if (partido.puntosSet && [7, 15, 21].indexOf(Number(partido.puntosSet)) === -1)
     throw new Error('La puntuación individual del partido no es válida.');
@@ -643,7 +952,7 @@ function borrarResultado(idPartido) {
 // ─── SYNC COMPLETO ───────────────────────────────────────────────────
 
 function syncAll(data, expectedRevision) {
-  if (!data || !Array.isArray(data.jornadas) || !Array.isArray(data.partidos) ||
+  if (!data || !Array.isArray(data.socios) || !Array.isArray(data.jornadas) || !Array.isArray(data.partidos) ||
       !data.inscritos || typeof data.inscritos !== 'object' ||
       !data.competiciones || typeof data.competiciones !== 'object') {
     throw new Error('El conjunto de datos para sincronizar no tiene un formato válido.');
@@ -653,6 +962,18 @@ function syncAll(data, expectedRevision) {
     throw new Error('Los datos de Google Sheets cambiaron desde la última carga. No se sobrescribieron; vuelve a cargar y revisar los cambios.');
   }
 
+  const socioRows = data.socios.map(socio => {
+    if (!socio || socio.id == null || String(socio.id).trim() === '') {
+      throw new Error('La lista de socios contiene un registro sin ID.');
+    }
+    return [
+      socio.id,
+      socio.nombre || '',
+      socio.apellidos || '',
+      socio.categoria || '',
+      socio.sexo || ''
+    ];
+  });
   const jornadasSheet = getJornadasSheet();
   const jornadaColumns = getJornadasColumns(jornadasSheet);
   const currentJornadaRows = sheetRows(jornadasSheet);
@@ -681,10 +1002,11 @@ function syncAll(data, expectedRevision) {
   const partidoRows = data.partidos.map(_partidoRow);
 
   const tables = [
+    [getOrCreateSheet('Socios', ['ID','Nombre','Apellidos','Categoria','Sexo']), 5, socioRows],
     [jornadasSheet, jornadaColumns.width, jornadaRows],
     [getOrCreateSheet('Inscritos', ['JornadaID','Categoria','ParticipanteID','IDs','Nombres']), 5, inscritoRows],
     [getCompeticionesSheet(), 8, competicionRows],
-    [getPartidosSheet(), 15, partidoRows]
+    [getPartidosSheet(), _hP().length, partidoRows]
   ];
   const backups = tables.map(([sheet, width]) => {
     const lastRow = sheet.getLastRow();
