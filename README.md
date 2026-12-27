@@ -52,11 +52,17 @@ npm run sync:apps-script
 
 El backend devuelve una revisión de los datos y exige esa revisión en las operaciones de escritura. Por ello, sincronizar requiere una conexión al backend actualizado y haber cargado primero los datos remotos. Si la revisión cambió, la aplicación rechaza la escritura para evitar sobrescribir cambios concurrentes; hay que recargar y revisar antes de volver a intentarlo. La sincronización completa valida el contenido y trata de restaurar las filas previas si falla una escritura.
 
+Evita editar directamente Google Sheets mientras la aplicación está escribiendo: el bloqueo del script no impide modificaciones manuales simultáneas y no hay una transacción que las incluya. Antes de restaurar o hacer cambios importantes, descarga una copia de seguridad; si aparece un conflicto, revisa las dos versiones antes de elegir cuál conservar.
+
 Antes de migrar, comprueba también una copia de los datos históricos. Se conservan partidos antiguos sin competición o sin lista de inscritos; si existe una lista, los participantes deben figurar en ella. La sincronización y la restauración rechazan partidos sin jornada y resultados incompatibles con su formato. Esos datos pueden seguir consultándose, pero habrá que corregirlos antes de sincronizar o restaurar la copia. Guarda una copia externa antes de hacer cualquier corrección.
 
 Las jornadas y partidos siguen siendo públicos a través de la función de Vercel, pero Apps Script exige el secreto de servicio incluso para las lecturas. Las escrituras requieren además una sesión administrativa válida. Cambiar el dominio no comparte el almacenamiento local del navegador entre los dos dominios; para cambiar de hoja primero hay que resolver los cambios locales pendientes y volver a iniciar sesión.
 
 Los desempates de grupos vigentes son, en este orden: victorias, diferencia de sets, diferencia de puntos y nombre. Las clasificaciones se muestran como provisionales mientras haya partidos de grupo pendientes.
+
+Si un empate coincide con el corte para clasificarse, el gestor permite elegir quién avanza; inicialmente se propone el orden automático. Regenerar el cuadro sustituye los partidos anteriores y sus resultados después de pedir confirmación. Al modificar una clasificación que ya tiene fases posteriores se advierte que estas se eliminarán; en parejas rotativas también se invalida la final si cambia un resultado clasificatorio.
+
+Una jornada puede marcarse definitiva incluso con partidos pendientes, tras una advertencia, y puede reabrirse desde el gestor. El estado definitivo no bloquea todas las operaciones. Las eliminatorias admiten rondas de más de 32 participantes.
 
 En parejas rotativas, los desempates individuales son: victorias, diferencia de puntos, puntos a favor y nombre. La hoja `Jornadas` añade `ParejasRotativas` después de sus encabezados existentes. El Apps Script reconoce tanto los encabezados estándar como los nombres heredados `ID_Jornada` y `BO3_Desde`, y conserva columnas adicionales como `Creada`. Las hojas `Partidos` e `Inscritos` mantienen sus formatos actuales.
 

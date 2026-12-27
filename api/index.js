@@ -3,9 +3,9 @@ import { randomBytes } from 'node:crypto';
 const COOKIE_NAME = 'liga_admin_session';
 const READ_ACTIONS = new Set(['getAllData', 'getJornadas']);
 const ADMIN_ACTIONS = new Set([
-  'getSocios', 'crearJornada', 'guardarJornadaDefinitiva', 'borrarJornada',
+  'getSocios', 'crearJornada', 'guardarJornadaDefinitiva', 'reabrirJornada', 'borrarJornada',
   'anadirInscrito', 'quitarInscrito', 'crearCompeticion',
-  'actualizarCompeticionRotativos', 'guardarPartidos', 'borrarCompeticion',
+  'actualizarCompeticionRotativos', 'guardarPartidos', 'reemplazarCuadro', 'borrarCompeticion',
   'guardarResultado', 'borrarResultado', 'syncAll'
 ]);
 

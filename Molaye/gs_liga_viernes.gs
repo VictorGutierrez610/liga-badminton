@@ -156,12 +156,12 @@ function validateMatchParticipants(match, inscritos, allowMissing) {
 function validateMutation(action, request) {
   const { serviceSecret, sessionToken, pin, ...payload } = request;
   validateSafeValues(payload);
-  if (['guardarJornadaDefinitiva', 'borrarJornada', 'anadirInscrito', 'quitarInscrito',
-       'crearCompeticion', 'actualizarCompeticionRotativos', 'borrarCompeticion'].includes(action)) {
+  if (['guardarJornadaDefinitiva', 'reabrirJornada', 'borrarJornada', 'anadirInscrito', 'quitarInscrito',
+       'crearCompeticion', 'actualizarCompeticionRotativos', 'reemplazarCuadro', 'borrarCompeticion'].includes(action)) {
     requireId(request.idJornada, 'la jornada');
   }
   if (['anadirInscrito', 'quitarInscrito', 'crearCompeticion',
-       'actualizarCompeticionRotativos', 'borrarCompeticion'].includes(action)) {
+       'actualizarCompeticionRotativos', 'reemplazarCuadro', 'borrarCompeticion'].includes(action)) {
     requireId(request.categoria, 'la categoría');
   }
   if (['guardarResultado', 'borrarResultado'].includes(action)) requireId(request.idPartido, 'el partido');
@@ -218,7 +218,7 @@ function validateMutation(action, request) {
       throw new Error('El partido no corresponde a una competición existente.');
     }
   }
-  if (['crearCompeticion', 'actualizarCompeticionRotativos', 'guardarPartidos'].includes(action)) {
+  if (['crearCompeticion', 'actualizarCompeticionRotativos', 'guardarPartidos', 'reemplazarCuadro'].includes(action)) {
     if (!Array.isArray(request.partidos) || !request.partidos.length) throw new Error('No se recibieron partidos válidos.');
     const ids = new Set();
     const data = getAllData();
@@ -239,8 +239,15 @@ function validateMutation(action, request) {
           (String(match.jornada) !== String(request.idJornada) || match.categoria !== request.categoria)) {
         throw new Error('Los partidos no corresponden a la jornada y categoría indicadas.');
       }
+      if (action === 'reemplazarCuadro' && match.ronda === 'Fase de grupos') {
+        throw new Error('El cuadro no puede reemplazar partidos de la fase de grupos.');
+      }
     });
-    if (action !== 'guardarPartidos' && (!request.cfg || typeof request.cfg !== 'object' ||
+    if (action === 'reemplazarCuadro' &&
+        data.competiciones[String(request.idJornada) + '_' + request.categoria]?.sistema !== 'GRUPOS') {
+      throw new Error('No existe una competición de grupos para reemplazar su cuadro.');
+    }
+    if (action !== 'guardarPartidos' && action !== 'reemplazarCuadro' && (!request.cfg || typeof request.cfg !== 'object' ||
         !['LIGA', 'GRUPOS', 'ELIM', 'ROTATIVOS'].includes(request.cfg.sistema))) {
       throw new Error('La configuración de la competición no es válida.');
     }
@@ -347,12 +354,14 @@ function doPost(e) {
     else if (action === 'getAllData')              result = authenticated ? getAllData() : publicData(getAllData());
     else if (action === 'crearJornada')            result = crearJornada(request.jornada);
     else if (action === 'guardarJornadaDefinitiva')result = guardarJornadaDefinitiva(request.idJornada);
+    else if (action === 'reabrirJornada')          result = reabrirJornada(request.idJornada);
     else if (action === 'borrarJornada')           result = borrarJornada(request.idJornada);
     else if (action === 'anadirInscrito')          result = anadirInscrito(request.idJornada, request.categoria, request.ids, request.nombres);
     else if (action === 'quitarInscrito')          result = quitarInscrito(request.idJornada, request.categoria, request.idPart);
     else if (action === 'crearCompeticion')        result = crearCompeticion(request.idJornada, request.categoria, request.cfg, request.partidos);
     else if (action === 'actualizarCompeticionRotativos') result = actualizarCompeticionRotativos(request.idJornada, request.categoria, request.cfg, request.partidos);
     else if (action === 'guardarPartidos')         result = guardarPartidos(request.partidos);
+    else if (action === 'reemplazarCuadro')        result = reemplazarCuadro(request.idJornada, request.categoria, request.partidos);
     else if (action === 'borrarCompeticion')       result = borrarCompeticion(request.idJornada, request.categoria);
     else if (action === 'guardarResultado')        result = guardarResultado(request.idPartido, request.sets, request.ganador, request.partido);
     else if (action === 'borrarResultado')         result = borrarResultado(request.idPartido);
@@ -615,12 +624,20 @@ function crearJornada(j) {
 }
 
 function guardarJornadaDefinitiva(idJornada) {
+  return cambiarEstadoJornada(idJornada, 'Definitiva');
+}
+
+function reabrirJornada(idJornada) {
+  return cambiarEstadoJornada(idJornada, 'En Curso');
+}
+
+function cambiarEstadoJornada(idJornada, estado) {
   const sheet = getJornadasSheet();
   const data = sheet.getDataRange().getValues();
   const columns = getJornadasColumns(sheet);
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][columns.id]) === String(idJornada)) {
-      sheet.getRange(i + 1, columns.estado + 1).setValue('Definitiva');
+      sheet.getRange(i + 1, columns.estado + 1).setValue(estado);
       return true;
     }
   }
@@ -628,7 +645,8 @@ function guardarJornadaDefinitiva(idJornada) {
 }
 
 function borrarJornada(idJornada) {
-  _delWhere('Jornadas',     ['ID','Fecha','Modalidad','Formato','Desde','PuntosSet','GanarPor2','Estado','ParejasRotativas'], r => String(r[0])===String(idJornada));
+  const columns = getJornadasColumns(getJornadasSheet());
+  _delWhere('Jornadas',     ['ID','Fecha','Modalidad','Formato','Desde','PuntosSet','GanarPor2','Estado','ParejasRotativas'], r => String(r[columns.id])===String(idJornada));
   _delWhere('Inscritos',    ['JornadaID','Categoria','ParticipanteID','IDs','Nombres'],                   r => String(r[0])===String(idJornada));
   _delWhere('Competiciones',_hC(),                                                                      r => String(r[0])===String(idJornada));
   _delWhere('Partidos',     _hP(),                                                                        r => String(r[1])===String(idJornada));
@@ -797,6 +815,46 @@ function guardarPartidos(partidos) {
   return { created, updated };
 }
 
+function reemplazarCuadro(idJornada, categoria, partidos) {
+  const sheet = getPartidosSheet();
+  const width = Math.max(sheet.getLastColumn(), _hP().length);
+  const lastRow = sheet.getLastRow();
+  const range = lastRow > 1 ? sheet.getRange(2, 1, lastRow - 1, width) : null;
+  const backup = range ? range.getValues() : [];
+  if (range) {
+    const formulas = range.getFormulas();
+    backup.forEach((row, y) => row.forEach((value, x) => {
+      if (formulas[y][x]) row[x] = formulas[y][x];
+    }));
+  }
+  const retained = backup.filter(row =>
+    !(String(row[1]) === String(idJornada) && String(row[3]) === String(categoria) &&
+      String(row[4]) !== 'Fase de grupos')
+  );
+  const retainedIds = new Set(retained.filter(row => row[0]).map(row => String(row[0])));
+  if (partidos.some(partido => retainedIds.has(String(partido.id)))) {
+    throw new Error('Un partido del nuevo cuadro coincide con un partido existente.');
+  }
+  const newRows = partidos.map(partido => {
+    const row = _partidoRow(partido);
+    while (row.length < width) row.push('');
+    return row;
+  });
+  try {
+    replaceSheetRows(sheet, width, [...retained, ...newRows]);
+  } catch (error) {
+    try {
+      replaceSheetRows(sheet, width, backup);
+    } catch (rollbackError) {
+      throw new Error('Falló el reemplazo del cuadro y no se pudieron restaurar los partidos: ' +
+        (rollbackError.message || String(rollbackError)));
+    }
+    throw new Error('Falló el reemplazo del cuadro; se restauraron los partidos anteriores: ' +
+      (error.message || String(error)));
+  }
+  return { created: partidos.length, updated: 0, replaced: backup.length - retained.length };
+}
+
 function borrarCompeticion(idJornada, categoria) {
   _delWhere('Competiciones', _hC(),
     r => String(r[0])===String(idJornada) && r[1]===categoria);
@@ -848,7 +906,7 @@ function validarResultado(partido, sets, jornadaOverride) {
       Semifinal: 4,
       Final: 5
     };
-    let configuredStage = threshold.indexOf('eliminatoria') !== -1 ? 1 : undefined;
+    let configuredStage = threshold.indexOf('eliminatoria') !== -1 ? Number.MIN_VALUE : undefined;
     if (configuredStage === undefined) {
       Object.keys(roundStages).some(round => {
         if (threshold.indexOf(round.toLocaleLowerCase('es')) === -1) return false;
@@ -858,7 +916,11 @@ function validarResultado(partido, sets, jornadaOverride) {
     }
     if (configuredStage === undefined)
       throw new Error('Configura "Desde" con una ronda válida para aplicar el formato mixto.');
-    const matchStage = roundStages[partido.ronda];
+    const dynamicRound = /^Ronda de (\d+)$/.exec(String(partido.ronda));
+    const dynamicSize = dynamicRound ? Number(dynamicRound[1]) : 0;
+    const matchStage = roundStages[partido.ronda] !== undefined ? roundStages[partido.ronda]
+      : Number.isSafeInteger(dynamicSize) && dynamicSize > 32 && Number.isInteger(Math.log2(dynamicSize))
+        ? 32 / dynamicSize : undefined;
     if (matchStage === undefined)
       throw new Error('No se puede determinar el formato para la ronda "' + partido.ronda + '".');
     format = matchStage >= configuredStage ? 'TRES' : 'UNO';

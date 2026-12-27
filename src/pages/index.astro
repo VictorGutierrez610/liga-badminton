@@ -29,7 +29,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
 </Layout>
 
 <script>
-  import { engine, RONDAS, CATEGORIAS, getKnockoutRoundTitle } from "../lib/gsEngine.js";
+  import { engine, RONDAS, CATEGORIAS, getKnockoutRoundTitle, getRoundStage } from "../lib/gsEngine.js";
   import { APPS_SCRIPT_CODE } from "../lib/appsScriptBackendCode.js";
 
   // --- State Variables ---
@@ -597,22 +597,15 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       roundsMap[p.ronda].push(p);
     });
 
-    const roundOrder = [
-      "Dieciseisavos",
-      "Octavos",
-      "Cuartos",
-      "Semifinal",
-      "Final",
-    ];
-    const presentRounds = roundOrder.filter((r) =>
-      roundsMap[r]?.some((match) => match.estado !== "Bye"),
-    );
+    const presentRounds = Object.keys(roundsMap)
+      .filter((round) => getRoundStage(round) > 0 && roundsMap[round].some((match) => match.estado !== "Bye"))
+      .sort((a, b) => getRoundStage(a) - getRoundStage(b));
 
     let html = "";
     presentRounds.forEach((rName) => {
       const rMatches = roundsMap[rName].sort((a, b) => a.orden - b.orden);
       const roundMatchCount = rMatches.filter((match) => match.estado !== "Bye").length;
-      const roundTitle = getKnockoutRoundTitle(roundMatchCount) || rName;
+      const roundTitle = rName.startsWith("Ronda de ") ? rName : getKnockoutRoundTitle(roundMatchCount) || rName;
       html += `<div class="bracket-round">
         <div class="bracket-round-title">${roundTitle}</div>`;
 
@@ -1107,6 +1100,16 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
         document.getElementById("rotatingMatchPlayerB2").value,
       ]
       : document.getElementById("matchParticipantB").value;
+    const match = engine.partidos.find((item) => item.id === selectedParticipantsMatchId);
+    if (match) {
+      const rounds = engine.getRoundsToInvalidate(match);
+      const affected = engine.partidos.filter((item) =>
+        item.jornada === match.jornada && item.categoria === match.categoria && rounds.has(item.ronda),
+      );
+      if ((match.estado === "Jugado" || affected.length) && !confirm(
+        `Cambiar los participantes borrará el marcador de este partido y ${affected.length} partido(s) de fases posteriores, si se modifican los participantes. ¿Continuar?`,
+      )) return;
+    }
     const stopLoading = setButtonLoading(
       document.getElementById("btnSaveMatchParticipants"),
       "Guardando…",
@@ -1171,6 +1174,18 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
         : selectedFormat;
       const selectedPoints = document.getElementById("scoreMatchPoints").value;
       const matchPoints = selectedPoints === "JORNADA" ? "" : Number(selectedPoints);
+      const winner = engine.validateScore({ ...selectedScoreMatch, formato: matchFormat, puntosSet: matchPoints }, sets);
+      const changesClassification = selectedScoreMatch.ronda === "Fase de grupos"
+        ? selectedScoreMatch.estado !== "Jugado" || JSON.stringify(selectedScoreMatch.sets || []) !== JSON.stringify(sets)
+        : selectedScoreMatch.estado !== "Jugado" || selectedScoreMatch.ganador !== winner;
+      const affectedRounds = engine.getRoundsToInvalidate(selectedScoreMatch);
+      const affected = engine.partidos.filter((match) =>
+        match.jornada === selectedScoreMatch.jornada && match.categoria === selectedScoreMatch.categoria &&
+        affectedRounds.has(match.ronda),
+      );
+      if (changesClassification && affected.length && !confirm(
+        `Este cambio eliminará ${affected.length} partido(s) de fases posteriores, incluidos sus resultados. ¿Continuar?`,
+      )) return;
       await engine.guardarResultado(selectedScoreMatch.id, sets, matchFormat, matchPoints);
       closeScoreModal();
       refreshCompetitionState();
@@ -1184,6 +1199,14 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
 
   async function deleteScoreModal() {
     if (!selectedScoreMatch) return;
+    const affectedRounds = engine.getRoundsToInvalidate(selectedScoreMatch);
+    const affected = engine.partidos.filter((match) =>
+      match.jornada === selectedScoreMatch.jornada && match.categoria === selectedScoreMatch.categoria &&
+      affectedRounds.has(match.ronda),
+    );
+    if (affected.length && !confirm(
+      `Al borrar el resultado se eliminarán ${affected.length} partido(s) de fases posteriores, incluidos sus resultados. ¿Continuar?`,
+    )) return;
     const stopLoading = setButtonLoading(
       document.getElementById("btnDeleteMatchScore"),
       "Borrando…",
@@ -1399,8 +1422,29 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       .getElementById("groupKnockoutAssignmentMode")
       ?.addEventListener("change", (event) => {
         groupKnockoutAssignmentMode = event.currentTarget.value;
-        renderGroupKnockoutPairings();
+        try {
+          renderGroupKnockoutPairings();
+        } catch (error) {
+          const msg = document.getElementById("compSheetsMsg");
+          if (msg) {
+            msg.style.color = "var(--accent-red)";
+            msg.textContent = error.message || String(error);
+          }
+        }
       });
+    document.getElementById("groupQualificationTies")?.addEventListener("change", () => {
+      const msg = document.getElementById("compSheetsMsg");
+      try {
+        getQualifiedGroupEntries();
+        if (msg) msg.textContent = "";
+        renderGroupKnockoutPairings();
+      } catch (error) {
+        if (msg) {
+          msg.style.color = "var(--accent-red)";
+          msg.textContent = error.message || String(error);
+        }
+      }
+    });
 
     document
       .getElementById("btnCreateCompetition")
@@ -1411,13 +1455,18 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       ?.addEventListener("click", async (event) => {
         const errEl = document.getElementById("compSetupError");
         if (errEl) errEl.textContent = "";
+        const existing = engine.getCompeticionDetalle(mgrJornadaId, mgrCategory).partidos
+          .filter((match) => match.ronda !== "Fase de grupos");
+        if (existing.length && !confirm(
+          `Ya existe un cuadro con ${existing.length} partido(s). Al regenerarlo se eliminarán esos partidos y sus resultados. ¿Continuar?`,
+        )) return;
         const stopLoading = setButtonLoading(
           event.currentTarget as HTMLButtonElement,
           "Generando cuadro…",
         );
 
         try {
-          const cfg = { metodoCruces: groupKnockoutAssignmentMode };
+          const cfg = { metodoCruces: groupKnockoutAssignmentMode, desempates: getGroupTieSelections() };
           if (groupKnockoutAssignmentMode === "MANUAL") {
             cfg.cruces = getManualPairings(
               "groupManualKnockoutPairings",
@@ -1432,12 +1481,14 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
               ? "var(--accent-green)"
               : "var(--accent-gold)";
             msg.textContent = result.sincronizacion
-              ? `✅ Cuadro generado y ${result.sincronizacion.created} partido(s) añadido(s), ${result.sincronizacion.updated} actualizado(s) en Sheets.`
+              ? `✅ Cuadro generado y ${result.sincronizacion.created} partido(s) añadido(s), ${result.sincronizacion.updated} actualizado(s) en Sheets.${result.sincronizacion.replaced ? ` Se reemplazaron ${result.sincronizacion.replaced} partido(s) anteriores.` : ""}`
               : "⚠️ Cuadro generado localmente. Para guardarlo en Sheets, actualiza y vuelve a desplegar el código de Apps Script.";
           }
         } catch (err) {
-          if (errEl) {
-            errEl.textContent = `${err.message || String(err)}. Comprueba que el código actualizado de Apps Script esté desplegado y que la URL configurada apunte a esa implementación.`;
+          const msg = document.getElementById("compSheetsMsg");
+          if (msg) {
+            msg.style.color = "var(--accent-red)";
+            msg.textContent = err.message || String(err);
           }
         } finally {
           stopLoading();
@@ -1901,18 +1952,50 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
     );
   }
 
+  function getGroupTieSelections() {
+    return [...document.querySelectorAll("#groupQualificationTies [data-tie-group]")].map((group) => ({
+      grupo: group.getAttribute("data-tie-group"),
+      ids: [...group.querySelectorAll("input:checked")].map((input) => input.value),
+    }));
+  }
+
+  function renderGroupQualificationControls() {
+    const container = document.getElementById("groupQualificationTies");
+    if (!container) return;
+    const context = `${mgrJornadaId}:${mgrCategory}`;
+    const previous = container.dataset.context === context ? getGroupTieSelections() : [];
+    container.dataset.context = context;
+    const options = engine.getGroupQualificationOptions(mgrJornadaId, mgrCategory).filter((option) => option.tie.length);
+    const bracketPlayers = new Set(engine.getCompeticionDetalle(mgrJornadaId, mgrCategory).partidos
+      .filter((match) => match.ronda !== "Fase de grupos")
+      .flatMap((match) => [...(match.idsA || []), ...(match.idsB || [])].map(String)));
+    container.innerHTML = options.map((option) => {
+      const saved = previous.find((item) => item.grupo === option.grupo)?.ids || [];
+      const allowed = new Set(option.tie.map((row) => String(row.id)));
+      const existing = option.tie
+        .filter((row) => row.ids?.length && row.ids.every((id) => bracketPlayers.has(String(id))))
+        .map((row) => String(row.id));
+      const selected = saved.length === option.seats && saved.every((id) => allowed.has(id))
+        ? saved : existing.length === option.seats ? existing
+          : option.tie.slice(0, option.seats).map((row) => String(row.id));
+      return `
+        <fieldset data-tie-group="${escapeHtml(option.grupo)}" style="margin:0 0 10px; padding:8px;">
+          <legend>Empate en el corte del grupo ${escapeHtml(option.grupo)}: elige ${option.seats}</legend>
+          ${option.tie.map((row) => `
+            <label style="display:block;"><input type="checkbox" value="${escapeHtml(row.id)}" ${selected.includes(String(row.id)) ? "checked" : ""} /> ${escapeHtml(row.nombre)}</label>
+          `).join("")}
+        </fieldset>
+      `;
+    }).join("");
+  }
+
   function getQualifiedGroupEntries() {
-    const detail = engine.getCompeticionDetalle(mgrJornadaId, mgrCategory);
-    const places = Number(document.getElementById("clasificanGruposInput")?.value) ||
-      detail.competicion?.clasifican || 1;
-    return Object.keys(detail.clasificacion || {}).sort().flatMap((group) =>
-      (detail.clasificacion[group] || []).slice(0, places).map((entry, index) => ({
-        id: entry.id,
-        group,
-        position: index + 1,
-        name: entry.nombre,
-      })),
-    );
+    return engine.getQualifiedGroupEntries(mgrJornadaId, mgrCategory, getGroupTieSelections()).map((entry) => ({
+      id: entry.id,
+      group: entry.grupo,
+      position: entry.posicion,
+      name: entry.nombre,
+    }));
   }
 
   function renderGroupKnockoutPairings() {
@@ -2020,7 +2103,9 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
                 ? isAdmin
                   ? `<div class="jornada-actions"><button class="btn btn-secondary btn-sm save-jornada-format-btn" data-id="${escapeHtml(j.id)}">Guardar formato</button><button class="btn btn-secondary btn-sm finalize-jornada-btn" data-id="${escapeHtml(j.id)}">Guardar Definitiva</button><button class="btn btn-danger btn-sm delete-jornada-btn" data-id="${escapeHtml(j.id)}">Borrar</button></div>`
                   : `<span class="text-muted" style="font-size:12px;">En Curso (Lectura)</span>`
-                : "Definitiva"
+                : isAdmin
+                  ? `<button class="btn btn-secondary btn-sm reopen-jornada-btn" data-id="${escapeHtml(j.id)}">Reabrir jornada</button>`
+                  : "Definitiva"
             }
           </td>
         `;
@@ -2041,6 +2126,11 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           const formato = row?.querySelector(".jornada-format-select")?.value;
           const desde = row?.querySelector(".jornada-desde-select")?.value;
           if (!formato) return;
+          const id = button.getAttribute("data-id");
+          const jornada = engine.jornadas.find((item) => item.id === id);
+          const played = engine.partidos.filter((match) => match.jornada === id && match.estado === "Jugado").length;
+          if (played && (formato !== jornada?.formato || (formato === "MIXTO" && desde !== jornada?.desde)) &&
+              !confirm("Cambiar el formato puede reabrir resultados y eliminar partidos de fases posteriores. ¿Continuar?")) return;
           const stopLoading = setButtonLoading(button, "Guardando…");
           try {
             await engine.actualizarFormatoJornada(
@@ -2060,6 +2150,11 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       // Actions
       tableBody.querySelectorAll(".finalize-jornada-btn").forEach((b) => {
         b.addEventListener("click", async () => {
+          const id = b.getAttribute("data-id");
+          const pending = engine.partidos.filter((match) =>
+            match.jornada === id && !["Jugado", "Bye"].includes(match.estado),
+          ).length;
+          if (pending && !confirm(`Esta jornada tiene ${pending} partido(s) pendientes. Puedes marcarla definitiva igualmente y reabrirla después. ¿Continuar?`)) return;
           const stopLoading = setButtonLoading(b, "Guardando…");
           try {
             await engine.guardarJornadaDefinitiva(b.getAttribute("data-id"));
@@ -2069,6 +2164,21 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
           } finally {
             stopLoading();
           }
+        });
+
+        tableBody.querySelectorAll(".reopen-jornada-btn").forEach((button) => {
+          button.addEventListener("click", async () => {
+            if (!confirm("La jornada volverá a estar en curso. ¿Continuar?")) return;
+            const stopLoading = setButtonLoading(button, "Reabriendo…");
+            try {
+              await engine.reabrirJornada(button.getAttribute("data-id"));
+              refreshCompetitionState();
+            } catch (error) {
+              alert(`No se pudo reabrir la jornada: ${error.message || error}`);
+            } finally {
+              stopLoading();
+            }
+          });
         });
       });
 
@@ -2257,6 +2367,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       const groupKnockoutConfig = document.getElementById("groupKnockoutConfig");
       const generateBracketButton = document.getElementById("btnGenerateEliminatoria");
       const generateRotatingFinalButton = document.getElementById("btnGenerateRotatingFinal");
+      renderGroupQualificationControls();
       const canGenerateGroupBracket = detail.competicion.sistema === "GRUPOS" &&
         detail.todosGruposTerminados &&
         getQualifiedGroupEntries().length >= 2;
@@ -2374,7 +2485,7 @@ import GoogleSheetsConnect from "../components/GoogleSheetsConnect.astro";
       const winner = match.ganador === "A" ? teamA : match.ganador === "B" ? teamB : "—";
       const roundTitle = match.ronda === "Fase de grupos"
         ? match.ronda
-        : getKnockoutRoundTitle(knockoutRoundCounts.get(match.ronda) || 0) || match.ronda;
+        : match.ronda.startsWith("Ronda de ") ? match.ronda : getKnockoutRoundTitle(knockoutRoundCounts.get(match.ronda) || 0) || match.ronda;
       const canEnterScore =
         match.estado !== "Bye" && (match.idsA || []).length > 0 && (match.idsB || []).length > 0;
       return `<tr>

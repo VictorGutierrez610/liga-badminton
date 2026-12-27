@@ -11,6 +11,14 @@ const secret = 's'.repeat(32);
 const token = 'a'.repeat(43);
 const scriptUrl = 'https://script.google.com/macros/s/test/exec';
 
+test('el backend de despliegue coincide con la fuente mantenida', () => {
+  const deployed = readFileSync(new URL('../../Molaye/gs_liga_viernes.gs', import.meta.url), 'utf8');
+  const sourceId = APPS_SCRIPT_CODE.match(/const SHEET_ID = '([^']+)'/)?.[1];
+  const deploymentId = deployed.match(/const SHEET_ID = '([^']+)'/)?.[1];
+  assert.ok(sourceId && deploymentId);
+  assert.equal(deployed.replace(/\r\n/g, '\n'), APPS_SCRIPT_CODE.replaceAll(sourceId, deploymentId).replace(/\r\n/g, '\n'));
+});
+
 function createBackend() {
   const values = new Map([['SERVICE_SECRET', secret], ['ADMIN_PIN', '12345678']]);
   const properties = {
@@ -62,6 +70,11 @@ function createSpreadsheet() {
       getRange: (row, column, height = 1, width = 1) => ({
         getValues: () => Array.from({ length: height }, (_, y) =>
           Array.from({ length: width }, (_, x) => rows[row - 1 + y]?.[column - 1 + x] ?? '')),
+        getFormulas: () => Array.from({ length: height }, (_, y) =>
+          Array.from({ length: width }, (_, x) => {
+            const value = rows[row - 1 + y]?.[column - 1 + x];
+            return typeof value === 'string' && value.startsWith('=') ? value : '';
+          })),
         getValue: () => rows[row - 1]?.[column - 1] ?? '',
         setFontWeight() { return this; },
         setValue(value) { this.setValues([[value]]); return this; },
@@ -245,6 +258,70 @@ test('la sincronización conserva partidos históricos sin competición ni inscr
   assert.equal(writes, 1);
 });
 
+test('borrar jornada usa la columna ID aunque los encabezados estén reordenados', () => {
+  const { context } = createBackend();
+  const spreadsheet = createSpreadsheet();
+  context.SpreadsheetApp = { openById: () => spreadsheet };
+  const jornadas = spreadsheet.insertSheet('Jornadas');
+  jornadas.appendRow(['Fecha', 'ID', 'Modalidad', 'Formato', 'Desde', 'PuntosSet', 'GanarPor2', 'Estado', 'ParejasRotativas']);
+  jornadas.appendRow(['2026-01-01', 'J1', 'Individual', 'UNO', '', 15, false, 'En Curso', false]);
+  jornadas.appendRow(['2026-01-02', 'J2', 'Individual', 'UNO', '', 15, false, 'En Curso', false]);
+  const inscritos = spreadsheet.insertSheet('Inscritos');
+  inscritos.appendRow(['JornadaID', 'Categoria', 'ParticipanteID', 'IDs', 'Nombres']);
+  inscritos.appendRow(['J1', 'IF', '1', '1', 'Ana']);
+  inscritos.appendRow(['J2', 'IF', '2', '2', 'Bea']);
+  context.guardarJornadaDefinitiva('J1');
+  assert.equal(jornadas.getDataRange().getValues()[1][7], 'Definitiva');
+  context.reabrirJornada('J1');
+  assert.equal(jornadas.getDataRange().getValues()[1][7], 'En Curso');
+  context.borrarJornada('J1');
+  assert.equal(jornadas.getDataRange().getValues()[1][1], 'J2');
+  assert.equal(inscritos.getDataRange().getValues()[1][0], 'J2');
+});
+
+test('reemplazar un cuadro restaura los partidos si falla la escritura y conserva columnas adicionales', () => {
+  const { context } = createBackend();
+  const spreadsheet = createSpreadsheet();
+  context.SpreadsheetApp = { openById: () => spreadsheet };
+  const sheet = spreadsheet.insertSheet('Partidos');
+  sheet.appendRow([...context._hP(), 'Nota']);
+  const group = ['G1', 'J1', '2026-01-01', 'IF', 'Fase de grupos', 'A', 1, 'Jugado', '1', 'Ana', '2', 'Bea', '[[15,10]]', 'A', '', '', '=1+1'];
+  const final = ['F1', 'J1', '2026-01-01', 'IF', 'Final', '', 1, 'Pendiente', '1', 'Ana', '2', 'Bea', '[]', '', '', '', 'final antigua'];
+  sheet.appendRow(group);
+  sheet.appendRow(final);
+  const getRange = sheet.getRange;
+  let fail = true;
+  sheet.getRange = (...args) => {
+    const range = getRange(...args);
+    if (args[0] === 2) {
+      const setValues = range.setValues;
+      range.setValues = function (values) {
+        if (fail) { fail = false; throw new Error('fallo simulado'); }
+        return setValues.call(this, values);
+      };
+    }
+    return range;
+  };
+  const replacement = [{
+    id: 'F2', jornada: 'J1', fecha: '2026-01-01', categoria: 'IF', ronda: 'Final',
+    grupo: '', orden: 1, estado: 'Pendiente', idsA: ['1'], nomA: ['Ana'], idsB: ['2'], nomB: ['Bea'], sets: [], ganador: ''
+  }];
+  assert.throws(() => context.reemplazarCuadro('J1', 'IF', replacement), /se restauraron/);
+  assert.deepEqual(sheet.getDataRange().getValues().slice(1), [group, final]);
+  context.reemplazarCuadro('J1', 'IF', replacement);
+  const rows = sheet.getDataRange().getValues().slice(1);
+  assert.equal(rows[0][16], '=1+1');
+  assert.equal(rows[1][0], 'F2');
+});
+
+test('el backend acepta formato mixto en rondas eliminatorias grandes', () => {
+  const { context } = createBackend();
+  const jornada = { id: 'J1', formato: 'MIXTO', desde: 'Eliminatoria', puntosSet: 15 };
+  const match = { jornada: 'J1', ronda: 'Ronda de 64', idsA: ['1'], idsB: ['2'] };
+  assert.equal(context.validarResultado(match, [[15, 10], [15, 11]], jornada), 'A');
+  assert.throws(() => context.validarResultado(match, [[15, 10]], jornada), /dos sets/);
+});
+
 test('la pasarela rechaza otros orígenes y destinos, y protege la cookie', async () => {
   const previousFetch = globalThis.fetch;
   const previousUrls = process.env.APPS_SCRIPT_URLS;
@@ -391,6 +468,10 @@ test('jornada, inscripciones, competición, resultado y sincronización funciona
     await engine.crearCompeticion(jornada.id, 'IF', { sistema: 'LIGA' });
     assert.equal(engine.partidos.length, 3);
     await engine.guardarResultado(engine.partidos[0].id, [[15, 10]]);
+    await engine.guardarJornadaDefinitiva(jornada.id);
+    assert.equal((await engine.callRemote('getAllData', {}, { strict: true })).jornadas[0].definitiva, true);
+    await engine.reabrirJornada(jornada.id);
+    assert.equal((await engine.callRemote('getAllData', {}, { strict: true })).jornadas[0].definitiva, false);
     assert.equal(engine.getRanking().temporadas[0].categorias.IF.jugadores.length, 3);
     await engine.syncAllToSheets();
     const remote = await engine.callRemote('getAllData', {}, { strict: true });
@@ -418,6 +499,14 @@ test('jornada, inscripciones, competición, resultado y sincronización funciona
     assert.ok(final);
     await engine.guardarResultado(final.id, [[15, 12]]);
     assert.equal(final.estado, 'Jugado');
+    await engine.generarCuadroEliminatorio(groupDay.id, 'IF');
+    const regenerated = await engine.callRemote('getAllData', {}, { strict: true });
+    const remoteBracket = regenerated.partidos.filter(match =>
+      match.jornada === groupDay.id && match.categoria === 'IF' && match.ronda !== 'Fase de grupos'
+    );
+    assert.equal(remoteBracket.length, 1);
+    assert.notEqual(remoteBracket[0].id, final.id);
+    assert.equal(remoteBracket[0].estado, 'Pendiente');
 
     const rotatingDay = await engine.crearJornada({
       fecha: '2026-01-03', modalidad: 'Dobles', formato: 'UNO', puntosSet: 15, parejasRotativas: true
@@ -429,6 +518,16 @@ test('jornada, inscripciones, competición, resultado y sincronización funciona
     }
     const rotatingFinal = await engine.generarFinalParejasRotativas(rotatingDay.id, 'DF');
     await engine.guardarResultado(rotatingFinal.id, [[15, 12]]);
+    const qualifier = engine.partidos.find(item => item.jornada === rotatingDay.id && item.ronda === 'Fase de grupos');
+    await engine.guardarResultado(qualifier.id, qualifier.sets);
+    assert.ok(engine.partidos.some(item => item.id === rotatingFinal.id));
+    await engine.guardarResultado(qualifier.id, [[15, 11]]);
+    assert.ok(!engine.partidos.some(item => item.id === rotatingFinal.id));
+    assert.ok(!(await engine.callRemote('getAllData', {}, { strict: true })).partidos.some(item => item.id === rotatingFinal.id));
+    const newFinal = await engine.generarFinalParejasRotativas(rotatingDay.id, 'DF');
+    await engine.borrarResultado(qualifier.id);
+    assert.ok(!engine.partidos.some(item => item.id === newFinal.id));
+    assert.ok(!(await engine.callRemote('getAllData', {}, { strict: true })).partidos.some(item => item.id === newFinal.id));
     await engine.syncAllToSheets();
     assert.equal(engine.matchesSyncedState(engine.getStateSnapshot(),
       await engine.callRemote('getAllData', {}, { strict: true })), true);
