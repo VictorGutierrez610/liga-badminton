@@ -7,8 +7,10 @@
 const DEFAULT_SHEET_ID = '1RObAcHR-AiaMx_b7wSvXRaDop_x4htuKIHiLdZr3m8Y';
 
 // Coloca aquí la URL que te genera Google Apps Script al hacer la "Nueva Implementación"
-const DEFAULT_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec';
+const DEFAULT_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzNIFK5sHB55p19NWY0LY2dtLub4oN2uxYzSDwVaSYOHwme-NvHVjbM22FlS09WwK_XLg/exec';
 const PREVIOUS_DEFAULT_WEB_APP_URLS = new Set([
+  'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec',
+  'https://script.google.com/macros/s/AKfycbx6L87RELjMMqXSsqspBFKOFLeAmgmvoLn87AfgE67k6T4SFYixfxIHM4wNOzs1X-4aDw/exec',
   'https://script.google.com/macros/s/AKfycbweDjz7DYZDOPmIqiipahOKSPvbtvGJJMvGIAq_KTuGow0FODbJTs_yna-vKvTBFxIJ9Q/exec',
   'https://script.google.com/macros/s/AKfycbzGMQlzE-e-vyUOL73hZ4OL8KA4CRBb1d7rUBu0df4uxWOLyq9t4Ws6l_LdK_PNgVlNzw/exec',
   'https://script.google.com/macros/s/AKfycbysnoQzxhKUgpapokCJqSx78pIIJOyxqLGxpwAEKBHWQn15v904lEwez90a_cg-W0ENWw/exec',
@@ -49,12 +51,14 @@ function getRankingCategory(category) {
 const MUTATING_REMOTE_ACTIONS = new Set([
   'crearJornada',
   'guardarJornadaDefinitiva',
+  'reabrirJornada',
   'borrarJornada',
   'anadirInscrito',
   'quitarInscrito',
   'crearCompeticion',
   'actualizarCompeticionRotativos',
   'guardarPartidos',
+  'reemplazarCuadro',
   'borrarCompeticion',
   'guardarResultado',
   'borrarResultado',
@@ -69,6 +73,15 @@ const ROUND_STAGE = {
   Semifinal: 4,
   Final: 5
 };
+
+export function getRoundStage(round) {
+  if (Object.hasOwn(ROUND_STAGE, round)) return ROUND_STAGE[round];
+  const match = /^Ronda de (\d+)$/.exec(String(round));
+  const size = match ? Number(match[1]) : 0;
+  if (!Number.isSafeInteger(size) || size <= 32 || !Number.isInteger(Math.log2(size))) return undefined;
+  return 32 / size;
+}
+
 const MAX_ROTATING_QUALIFYING_ROUNDS = 30;
 const WILDCARD_FEMALE_NAMES = new Set([
   'pedrito',
@@ -82,18 +95,7 @@ function normalizeRankingName(value) {
     .replace(/\s+/g, ' ');
 }
 
-export const INITIAL_SOCIOS = [
-  { id: '1', nombre: 'Molaye', apellidos: 'Mohamed Ahid', sexo: 'M', categoria: 'B' },
-  { id: '2', nombre: 'Darío', apellidos: 'Dámaso', sexo: 'M', categoria: 'A' },
-  { id: '3', nombre: 'Pedro', apellidos: 'Alonso', sexo: 'M', categoria: 'A' },
-  { id: '4', nombre: 'Nicolas', apellidos: 'Charles', sexo: 'M', categoria: 'A' },
-  { id: '5', nombre: 'Samuel', apellidos: 'Tarife', sexo: 'M', categoria: 'A' },
-  { id: '6', nombre: 'Carlos', apellidos: 'Roger', sexo: 'M', categoria: 'B' },
-  { id: '7', nombre: 'Marta', apellidos: 'Siverio', sexo: 'F', categoria: 'A' },
-  { id: '8', nombre: 'Roberto', apellidos: 'Siverio', sexo: 'M', categoria: 'B' },
-  { id: '21', nombre: 'Víctor', apellidos: 'Arrocha', sexo: 'M', categoria: 'B' },
-  { id: '40', nombre: 'Víctor', apellidos: 'Gutiérrez', sexo: 'M', categoria: 'B' }
-];
+export const INITIAL_SOCIOS = [];
 
 export const INITIAL_JORNADAS = [];
 
@@ -101,7 +103,7 @@ export class BadmintonEngine {
   constructor() {
     this.storageKey = 'liga_badminton_data_v2';
     this.webAppUrlKey = 'liga_badminton_script_url';
-    this.pinKey = 'liga_badminton_admin_pin';
+    this.adminSession = false;
     this.socios = [];
     this.jornadas = [];
     this.inscritos = {};
@@ -112,6 +114,10 @@ export class BadmintonEngine {
     this.localChangesPending = false;
     this.lastSyncStatus = 'unknown';
     this.lastRemoteError = '';
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem('liga_badminton_admin_pin');
+    }
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('liga_badminton_is_admin');
     this.loadState();
   }
 
@@ -179,6 +185,7 @@ export class BadmintonEngine {
   }
 
   setWebAppUrl(url) {
+    if (url !== this.getWebAppUrl()) this.adminSession = false;
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(this.webAppUrlKey, url);
     }
@@ -187,60 +194,43 @@ export class BadmintonEngine {
     this.saveState();
   }
 
-  getAdminPin() {
-    if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(this.pinKey) || '';
-    }
-    return '';
-  }
-
-  setAdminPin(pin) {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(this.pinKey, pin);
-    }
-  }
-
   // --- Sesión de Administración ---
   isAdminSession() {
-    if (typeof sessionStorage !== 'undefined') {
-      return sessionStorage.getItem('liga_badminton_is_admin') === 'true';
-    }
-    return false;
+    return this.adminSession;
   }
 
-  setAdminSession(active) {
-    if (typeof sessionStorage !== 'undefined') {
-      if (active) {
-        sessionStorage.setItem('liga_badminton_is_admin', 'true');
-      } else {
-        sessionStorage.removeItem('liga_badminton_is_admin');
-      }
+  async requestGateway(action, payload = {}) {
+    const response = await fetch('/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, action, url: this.getWebAppUrl() })
+    });
+    const data = await response.json();
+    if (!response.ok || data.error) {
+      throw new Error(data.error || `Error HTTP ${response.status}`);
     }
+    return data;
   }
 
-  verifyAndLoginAdmin(enteredPin) {
+  async verifyAndLoginAdmin(enteredPin) {
     const pinStr = String(enteredPin || '').trim();
     if (!pinStr) {
       throw new Error('Por favor, introduce el PIN de administración.');
     }
-
-    const savedPin = this.getAdminPin();
-    if (!savedPin) {
-      this.setAdminPin(pinStr);
-      this.setAdminSession(true);
-      return true;
-    }
-
-    if (pinStr === savedPin) {
-      this.setAdminSession(true);
-      return true;
-    } else {
-      throw new Error('PIN de administración incorrecto.');
-    }
+    await this.requestGateway('login', { pin: pinStr });
+    this.adminSession = true;
+    return true;
   }
 
-  logoutAdmin() {
-    this.setAdminSession(false);
+  async refreshAdminSession() {
+    const result = await this.requestGateway('session');
+    this.adminSession = result.authenticated === true;
+    return this.adminSession;
+  }
+
+  async logoutAdmin() {
+    await this.requestGateway('logout');
+    this.adminSession = false;
   }
 
   // --- Conexión remota con Google Apps Script ---
@@ -273,16 +263,15 @@ export class BadmintonEngine {
       return null;
     }
 
-    const pin = this.getAdminPin();
     try {
-      const response = await fetch(url, {
+      const response = await fetch('/api', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...payload,
           action,
-          pin,
+          url,
           ...(isMutation ? { expectedRevision: this.remoteRevision } : {}),
-          ...payload
         })
       });
       const responseText = await response.text();
@@ -301,6 +290,10 @@ export class BadmintonEngine {
       }
       if (!response.ok || data.error || data.success === false) {
         throw new Error(data.error || `Error HTTP ${response.status}`);
+      }
+      if (action === 'getAllData' && this.adminSession && data.authenticated === false) {
+        this.adminSession = false;
+        throw new Error('La sesión de administración ha caducado. Vuelve a iniciar sesión.');
       }
       if (isMutation && typeof data.revision === 'string') this.remoteRevision = data.revision;
       else if (isMutation && typeof data.result?.revision === 'string') this.remoteRevision = data.result.revision;
@@ -583,7 +576,7 @@ export class BadmintonEngine {
       }
       if (match.ronda !== 'Fase de grupos' && this.nextKnockoutRound(match.ronda)) {
         const previous = roundsToResume.get(key);
-        const stage = ROUND_STAGE[match.ronda];
+        const stage = getRoundStage(match.ronda);
         if (previous === undefined || stage < previous.stage) {
           roundsToResume.set(key, { categoria: match.categoria, ronda: match.ronda, stage });
         }
@@ -619,6 +612,15 @@ export class BadmintonEngine {
     const j = this.jornadas.find(x => x.id === idJornada);
     if (!j) throw new Error('No se encuentra la jornada.');
     j.definitiva = true;
+    this.saveState();
+    return true;
+  }
+
+  async reabrirJornada(idJornada) {
+    const jornada = this.jornadas.find(item => item.id === idJornada);
+    if (!jornada) throw new Error('No se encuentra la jornada.');
+    await this.callRemote('reabrirJornada', { idJornada }, { strict: true });
+    jornada.definitiva = false;
     this.saveState();
     return true;
   }
@@ -1291,6 +1293,8 @@ export class BadmintonEngine {
         Number(actualMatch.orden || 0) === Number(expectedMatch.orden || 0) &&
         actualMatch.estado === expectedMatch.estado &&
         actualMatch.ganador === expectedMatch.ganador &&
+        String(actualMatch.formato || '') === String(expectedMatch.formato || '') &&
+        Number(actualMatch.puntosSet || 0) === Number(expectedMatch.puntosSet || 0) &&
         sameParticipants(actualMatch.idsA || [], expectedMatch.idsA || []) &&
         sameNames(actualMatch.nomA || [], expectedMatch.nomA || []) &&
         sameParticipants(actualMatch.idsB || [], expectedMatch.idsB || []) &&
@@ -1701,6 +1705,11 @@ export class BadmintonEngine {
   }
 
   nextKnockoutRound(ronda) {
+    const dynamicRound = /^Ronda de (\d+)$/.exec(String(ronda));
+    if (dynamicRound && getRoundStage(ronda) !== undefined) {
+      const nextSize = Number(dynamicRound[1]) / 2;
+      return nextSize === 32 ? 'Dieciseisavos' : `Ronda de ${nextSize}`;
+    }
     return {
       Dieciseisavos: 'Octavos',
       Octavos: 'Cuartos',
@@ -1712,7 +1721,7 @@ export class BadmintonEngine {
   getRoundsToInvalidate(match) {
     const key = `${match.jornada}_${match.categoria}`;
     const competition = this.competiciones[key];
-    if (match.ronda === 'Fase de grupos' && competition?.sistema === 'GRUPOS') {
+    if (match.ronda === 'Fase de grupos' && ['GRUPOS', 'ROTATIVOS'].includes(competition?.sistema)) {
       return new Set(this.partidos
         .filter(item => item.jornada === match.jornada &&
           item.categoria === match.categoria &&
@@ -1739,7 +1748,8 @@ export class BadmintonEngine {
       Cuartos: 4,
       Semifinal: 2
     };
-    const sourceCount = matchesPerRound[ronda];
+    const dynamicRound = /^Ronda de (\d+)$/.exec(String(ronda));
+    const sourceCount = matchesPerRound[ronda] || (dynamicRound ? Number(dynamicRound[1]) / 2 : 0);
     if (!sourceCount) return [];
 
     const winnersByOrder = new Map(sourceMatches.map(match => {
@@ -1819,6 +1829,8 @@ export class BadmintonEngine {
         return generated;
       });
       const reconciledOrders = new Set(reconciledMatches.map(match => match.orden));
+      const needsReplacement = participantsChanged ||
+        existingMatches.some(match => !reconciledOrders.has(match.orden));
       const descendantRounds = new Set();
       if (participantsChanged) {
         let descendant = nextRound;
@@ -1829,14 +1841,14 @@ export class BadmintonEngine {
       }
       const updatedMatches = this.partidos.filter(match =>
         !(match.jornada === idJornada && match.categoria === categoria && (
-          (match.ronda === nextRound && !reconciledOrders.has(match.orden)) ||
+          match.ronda === nextRound ||
           descendantRounds.has(match.ronda)
         ))
       );
       const updatedById = new Set(updatedMatches.map(match => match.id));
       updatedMatches.push(...reconciledMatches.filter(match => !updatedById.has(match.id)));
 
-      if (participantsChanged && descendantRounds.size) {
+      if (needsReplacement) {
         await this.persistFullStateOrLocal({ ...this.getStateSnapshot(), partidos: updatedMatches });
       } else if (matchesToSave.length) {
         await this.persistBracketMatches(matchesToSave, updatedMatches);
@@ -1847,6 +1859,34 @@ export class BadmintonEngine {
       if (reconciledMatches.some(match => match.estado === 'Pendiente')) return;
       sourceRound = nextRound;
     }
+  }
+
+  getGroupQualificationOptions(idJornada, categoria) {
+    const detalle = this.getCompeticionDetalle(idJornada, categoria);
+    const places = Number(detalle.competicion?.clasifican) || 1;
+    return Object.keys(detalle.clasificacion || {}).sort().map(grupo => {
+      const rows = detalle.clasificacion[grupo] || [];
+      const count = Math.min(places, rows.length);
+      const cutoff = rows[count - 1];
+      const tie = cutoff && rows[count] && cutoff.posicion === rows[count].posicion
+        ? rows.filter(row => row.posicion === cutoff.posicion) : [];
+      const fixed = tie.length ? rows.slice(0, rows.indexOf(tie[0])) : rows.slice(0, count);
+      return { grupo, fixed, tie, seats: count - fixed.length };
+    });
+  }
+
+  getQualifiedGroupEntries(idJornada, categoria, selections = []) {
+    return this.getGroupQualificationOptions(idJornada, categoria).flatMap(option => {
+      const selection = selections.find(item => item.grupo === option.grupo);
+      const selectedIds = selection ? selection.ids.map(String) : option.tie.slice(0, option.seats).map(row => String(row.id));
+      const allowed = new Set(option.tie.map(row => String(row.id)));
+      if (selection && (selectedIds.length !== option.seats || new Set(selectedIds).size !== selectedIds.length ||
+          selectedIds.some(id => !allowed.has(id)))) {
+        throw new Error(`Elige exactamente ${option.seats} participante(s) empatado(s) del grupo ${option.grupo}.`);
+      }
+      const chosen = [...option.fixed, ...option.tie.filter(row => selectedIds.includes(String(row.id)))];
+      return chosen.map((entry, index) => ({ id: entry.id, grupo: option.grupo, posicion: index + 1, nombre: entry.nombre }));
+    });
   }
 
   async generarCuadroEliminatorio(idJornada, categoria, cfg = {}) {
@@ -1860,12 +1900,7 @@ export class BadmintonEngine {
     if (!detalle.todosGruposTerminados) {
       throw new Error('Primero deben terminarse todos los partidos de la fase de grupos para generar el cuadro.');
     }
-
-    const qualified = Object.keys(detalle.clasificacion || {})
-      .sort()
-      .flatMap(grupo => (detalle.clasificacion[grupo] || [])
-        .slice(0, comp.clasifican || 1)
-        .map((entry, index) => ({ id: entry.id, grupo, posicion: index + 1 })));
+    const qualified = this.getQualifiedGroupEntries(idJornada, categoria, cfg.desempates || []);
 
     if (qualified.length < 2) {
       throw new Error('Necesitas al menos 2 participantes clasificados para generar el cuadro eliminatorio.');
@@ -1898,15 +1933,39 @@ export class BadmintonEngine {
       qualified.map(entry => entry.id)
     )
       .map(match => ({ ...match, id: match.id.replace(/^PK_/, 'PG_') }));
-    comp.metodoCruces = metodoCruces;
-
+    const previousMatches = this.partidos.filter(p => p.jornada === idJornada && p.categoria === categoria && p.ronda !== 'Fase de grupos');
     const updatedMatches = this.partidos.filter(p => !(p.jornada === idJornada && p.categoria === categoria && p.ronda !== 'Fase de grupos'));
     updatedMatches.push(...bracketMatches);
 
-    const remoteResult = await this.persistBracketMatches(bracketMatches, updatedMatches);
+    const remoteResult = previousMatches.length
+      ? await this.callRemote('reemplazarCuadro', { idJornada, categoria, partidos: bracketMatches }, { strict: true })
+      : await this.persistBracketMatches(bracketMatches, updatedMatches);
 
+    comp.metodoCruces = metodoCruces;
     this.partidos = updatedMatches;
     this.saveState();
+    if (previousMatches.length && remoteResult) {
+      try {
+        const remote = await this.callRemote('getAllData', {}, { strict: true });
+        if (!Array.isArray(remote?.partidos)) throw new Error('La hoja no devolvió los partidos.');
+        const actual = remote.partidos.filter(match =>
+          match.jornada === idJornada && match.categoria === categoria && match.ronda !== 'Fase de grupos'
+        );
+        if (actual.length !== bracketMatches.length || bracketMatches.some(expected =>
+          !actual.some(match => match.id === expected.id && match.ronda === expected.ronda &&
+            match.orden === expected.orden && match.estado === expected.estado &&
+            JSON.stringify(match.idsA) === JSON.stringify(expected.idsA) &&
+            JSON.stringify(match.idsB) === JSON.stringify(expected.idsB) &&
+            JSON.stringify(match.sets) === JSON.stringify(expected.sets) && match.ganador === expected.ganador)
+        )) throw new Error('El cuadro guardado no coincide con el generado.');
+      } catch (error) {
+        this.localChangesPending = true;
+        this.lastSyncStatus = 'remote-error';
+        this.lastRemoteError = error instanceof Error ? error.message : String(error);
+        this.saveState();
+        throw new Error(`No se pudo verificar el cuadro en Google Sheets: ${this.lastRemoteError}`);
+      }
+    }
     await this.advanceKnockoutBracket(idJornada, categoria, bracketMatches[0]?.ronda);
 
     return { partidos: bracketMatches, sincronizacion: remoteResult };
@@ -2075,7 +2134,7 @@ export class BadmintonEngine {
 
     const stageByPlayer = new Map();
     partidos.forEach(match => {
-      const stage = ROUND_STAGE[match.ronda];
+      const stage = getRoundStage(match.ronda);
       if (!stage) return;
       [...(match.idsA || []), ...(match.idsB || [])].forEach(id => {
         const key = String(id);
@@ -2085,8 +2144,8 @@ export class BadmintonEngine {
         const winners = match.ganador === 'A' ? match.idsA : match.ganador === 'B' ? match.idsB : [];
         (winners || []).forEach(id => {
           const key = String(id);
-          stageByPlayer.set(key, Math.max(stageByPlayer.get(key) || 0, stage + 1));
           const nextRound = this.nextKnockoutRound(match.ronda);
+          stageByPlayer.set(key, Math.max(stageByPlayer.get(key) || 0, getRoundStage(nextRound) || stage));
           if (!partidos.some(next => next.ronda === nextRound &&
               [...(next.idsA || []), ...(next.idsB || [])].map(String).includes(key))) {
             pendingIds.add(key);
@@ -2139,7 +2198,7 @@ export class BadmintonEngine {
 
     const threshold = String(jornada.desde || '').trim().toLocaleLowerCase('es');
     const configuredStage = threshold.includes('eliminatoria')
-      ? 1
+      ? Number.MIN_VALUE
       : Object.entries(ROUND_STAGE).find(([round]) =>
           threshold.includes(round.toLocaleLowerCase('es'))
         )?.[1];
@@ -2147,7 +2206,7 @@ export class BadmintonEngine {
       throw new Error('Configura "Desde" con una ronda válida para aplicar el formato mixto.');
     }
 
-    const matchStage = ROUND_STAGE[match.ronda];
+    const matchStage = getRoundStage(match.ronda);
     if (matchStage === undefined) {
       throw new Error(`No se puede determinar el formato para la ronda "${match.ronda}".`);
     }
@@ -2234,35 +2293,38 @@ export class BadmintonEngine {
       ganador,
       registrado: Date.now()
     };
-    try {
-      await this.callRemote('guardarResultado', {
-        idPartido,
-        sets,
-        ganador,
-        partido: updatedMatch
-      }, { strict: true });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!/partido no encontrado/i.test(message)) throw error;
-      const updatedMatches = this.partidos.map(match =>
-        match.id === idPartido ? updatedMatch : match
-      );
-      await this.syncAllToSheets({ ...this.getStateSnapshot(), partidos: updatedMatches });
-    }
-
     const invalidateDownstream =
       p.ronda === 'Fase de grupos'
-        ? this.getRoundsToInvalidate(p).size > 0
+        ? p.estado !== 'Jugado' || JSON.stringify(p.sets || []) !== JSON.stringify(sets)
         : p.estado !== 'Jugado' || (p.ganador && p.ganador !== ganador);
-    Object.assign(p, updatedMatch);
     const roundsToInvalidate = this.getRoundsToInvalidate(p);
-    if (invalidateDownstream && roundsToInvalidate.size) {
+    const hasDownstream = invalidateDownstream && this.partidos.some(match =>
+      match.jornada === p.jornada && match.categoria === p.categoria && roundsToInvalidate.has(match.ronda)
+    );
+    if (hasDownstream) {
       const updatedMatches = this.partidos.filter(match =>
         !(match.jornada === p.jornada && match.categoria === p.categoria &&
           roundsToInvalidate.has(match.ronda))
-      );
+      ).map(match => match.id === idPartido ? updatedMatch : match);
       await this.persistFullStateOrLocal({ ...this.getStateSnapshot(), partidos: updatedMatches });
       this.partidos = updatedMatches;
+    } else {
+      try {
+        await this.callRemote('guardarResultado', {
+          idPartido,
+          sets,
+          ganador,
+          partido: updatedMatch
+        }, { strict: true });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/partido no encontrado/i.test(message)) throw error;
+        const updatedMatches = this.partidos.map(match =>
+          match.id === idPartido ? updatedMatch : match
+        );
+        await this.syncAllToSheets({ ...this.getStateSnapshot(), partidos: updatedMatches });
+      }
+      Object.assign(p, updatedMatch);
     }
     this.saveState();
     await this.advanceKnockoutBracket(p.jornada, p.categoria, p.ronda);
@@ -2278,7 +2340,9 @@ export class BadmintonEngine {
       !(match.jornada === p.jornada && match.categoria === p.categoria && laterRounds.has(match.ronda))
     ).map(match => match.id === idPartido ? updatedMatch : match);
 
-    if (laterRounds.size) {
+    if (this.partidos.some(match =>
+      match.jornada === p.jornada && match.categoria === p.categoria && laterRounds.has(match.ronda)
+    )) {
       await this.persistFullStateOrLocal({ ...this.getStateSnapshot(), partidos: updatedMatches });
     } else {
       await this.persistBracketMatches([updatedMatch], updatedMatches);

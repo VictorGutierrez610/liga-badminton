@@ -9,7 +9,7 @@ test('usa la URL activa de Apps Script como valor predeterminado', () => {
 
   assert.equal(
     instance.getWebAppUrl(),
-    'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec'
+    'https://script.google.com/macros/s/AKfycbzNIFK5sHB55p19NWY0LY2dtLub4oN2uxYzSDwVaSYOHwme-NvHVjbM22FlS09WwK_XLg/exec'
   );
 });
 
@@ -17,6 +17,8 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   try {
     for (const previousUrl of [
+      'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec',
+      'https://script.google.com/macros/s/AKfycbx6L87RELjMMqXSsqspBFKOFLeAmgmvoLn87AfgE67k6T4SFYixfxIHM4wNOzs1X-4aDw/exec',
       'https://script.google.com/macros/s/AKfycbzGMQlzE-e-vyUOL73hZ4OL8KA4CRBb1d7rUBu0df4uxWOLyq9t4Ws6l_LdK_PNgVlNzw/exec',
       'https://script.google.com/macros/s/AKfycbzIZxijx_DRPCR7ycYnKSSO2kugZCzBgvimcJ09N-a5HKel5xqHMt9d_wWWyl1-smkOEQ/exec',
       'https://script.google.com/macros/s/AKfycbw7rsu5xrVT06FlpZHgilAA8NZ3UkN_v1J2Id1ynHnmsEgKMy8-9meMdEq6zg1BUb2oEQ/exec',
@@ -34,7 +36,7 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
       });
 
       const instance = new BadmintonEngine();
-      const activeUrl = 'https://script.google.com/macros/s/AKfycbwO7ymkNJwgNTNUdKUTriF1Qmybv7YHdNIEe5EYCIvxu93giSIOrAHV7EpaO3TGh5kYUg/exec';
+      const activeUrl = 'https://script.google.com/macros/s/AKfycbzNIFK5sHB55p19NWY0LY2dtLub4oN2uxYzSDwVaSYOHwme-NvHVjbM22FlS09WwK_XLg/exec';
 
       assert.equal(instance.getWebAppUrl(), activeUrl);
       assert.equal(storage.get('liga_badminton_script_url'), activeUrl);
@@ -46,47 +48,6 @@ test('actualiza las URL predeterminadas anteriores guardadas en el navegador', (
       delete globalThis.localStorage;
     }
   }
-});
-
-test('permite lecturas públicas de Apps Script y mantiene protegidas las escrituras', () => {
-  const protectedBackend = APPS_SCRIPT_CODE.replace(
-    "const PIN_ADMIN = '';",
-    "const PIN_ADMIN = 'server-secret';"
-  );
-  const context = {};
-  runInNewContext(`${protectedBackend}\nthis.doPost = doPost;`, context);
-  context.getJornadas = () => [{ id: 'J1' }];
-  context.getSheetsRevision = () => 'revision-test';
-  context.LockService = {
-    getScriptLock: () => ({
-      waitLock() {},
-      hasLock: () => true,
-      releaseLock() {}
-    })
-  };
-  context.ContentService = {
-    MimeType: { JSON: 'application/json' },
-    createTextOutput: content => ({
-      content,
-      setMimeType() { return this; }
-    })
-  };
-
-  const readResponse = context.doPost({
-    postData: { contents: JSON.stringify({ action: 'getJornadas' }) }
-  });
-  assert.deepEqual(JSON.parse(readResponse.content), {
-    success: true,
-    result: [{ id: 'J1' }],
-    revision: 'revision-test'
-  });
-
-  const writeResponse = context.doPost({
-    postData: { contents: JSON.stringify({ action: 'crearJornada' }) }
-  });
-  assert.deepEqual(JSON.parse(writeResponse.content), {
-    error: 'PIN de administracion incorrecto.'
-  });
 });
 
 test('verifica que una jornada rotativa se haya persistido en Google Sheets', async () => {
@@ -168,6 +129,89 @@ function createEngine({
   instance.persistBracketMatches = async () => ({ created: 1, updated: 0 });
   return instance;
 }
+
+test('avanza una eliminatoria de 65 participantes desde ronda de 128 hasta la final', async () => {
+  const instance = createEngine({ formato: 'MIXTO', desde: 'Eliminatoria', sistema: 'ELIM' });
+  instance.remoteRevision = 'revision-base';
+  const inscritos = Array.from({ length: 65 }, (_, index) => ({
+    id: String(index + 1), ids: [String(index + 1)], nombres: [`Jugador ${index + 1}`]
+  }));
+  instance.inscritos['J1_IM-A'] = inscritos;
+  const seeds = instance.distributeKnockoutByes(inscritos.map(player => player.id));
+  instance.partidos = instance.generateKnockout(instance.jornadas[0], 'IM-A', seeds, inscritos);
+  assert.ok(instance.partidos.every(match => match.ronda === 'Ronda de 128'));
+  for (const round of ['Ronda de 128', 'Ronda de 64', 'Dieciseisavos', 'Octavos', 'Cuartos', 'Semifinal', 'Final']) {
+    const matches = instance.partidos.filter(match => match.ronda === round && match.estado === 'Pendiente');
+    assert.ok(matches.length, `No se generaron partidos para ${round}`);
+    for (const match of matches) await instance.guardarResultado(match.id, [[15, 5], [15, 6]]);
+  }
+  assert.equal(instance.partidos.filter(match => match.ronda === 'Final' && match.estado === 'Jugado').length, 1);
+});
+
+test('permite decidir quién clasifica cuando un empate cruza el corte del grupo', async () => {
+  const instance = createEngine({ sistema: 'GRUPOS' });
+  instance.competiciones['J1_IM-A'].clasifican = 1;
+  instance.inscritos['J1_IM-A'] = ['1', '2', '3'].map(id => ({
+    id, ids: [id], nombres: [`Jugador ${id}`]
+  }));
+  instance.getCompeticionDetalle = () => ({
+    competicion: instance.competiciones['J1_IM-A'],
+    todosGruposTerminados: true,
+    clasificacion: {
+      A: [{ id: '1', nombre: 'Jugador 1', posicion: 1 }, { id: '2', nombre: 'Jugador 2', posicion: 1 }],
+      B: [{ id: '3', nombre: 'Jugador 3', posicion: 1 }]
+    }
+  });
+  assert.deepEqual(instance.getQualifiedGroupEntries('J1', 'IM-A').map(entry => entry.id), ['1', '3']);
+  assert.throws(() => instance.getQualifiedGroupEntries('J1', 'IM-A', [{ grupo: 'A', ids: [] }]), /exactamente 1/);
+  const result = await instance.generarCuadroEliminatorio('J1', 'IM-A', {
+    desempates: [{ grupo: 'A', ids: ['2'] }],
+    metodoCruces: 'MANUAL',
+    cruces: [['A:1', 'B:1']]
+  });
+  assert.deepEqual(result.partidos[0].idsA, ['2']);
+  assert.deepEqual(result.partidos[0].idsB, ['3']);
+});
+
+test('avisa y conserva el cuadro local si la hoja no confirma su reemplazo', async () => {
+  const instance = createEngine({ sistema: 'GRUPOS' });
+  instance.competiciones['J1_IM-A'].clasifican = 1;
+  instance.inscritos['J1_IM-A'] = ['1', '2'].map(id => ({
+    id, ids: [id], nombres: [`Jugador ${id}`]
+  }));
+  const oldFinal = { id: 'old', jornada: 'J1', categoria: 'IM-A', ronda: 'Final' };
+  instance.partidos = [oldFinal];
+  instance.getCompeticionDetalle = () => ({
+    competicion: instance.competiciones['J1_IM-A'], todosGruposTerminados: true,
+    clasificacion: {
+      A: [{ id: '1', nombre: 'Jugador 1', posicion: 1 }],
+      B: [{ id: '2', nombre: 'Jugador 2', posicion: 1 }]
+    }
+  });
+  instance.callRemote = async action => action === 'getAllData'
+    ? { partidos: [oldFinal] } : { created: 1, replaced: 1 };
+  await assert.rejects(instance.generarCuadroEliminatorio('J1', 'IM-A'), /no se pudo verificar el cuadro/i);
+  assert.equal(instance.localChangesPending, true);
+  assert.notEqual(instance.partidos[0].id, 'old');
+});
+
+test('si falla la sincronización de una corrección rotativa se conservan el marcador y la final', async () => {
+  const instance = createEngine({ sistema: 'ROTATIVOS' });
+  instance.remoteRevision = 'revision-base';
+  const group = {
+    id: 'group', jornada: 'J1', categoria: 'IM-A', ronda: 'Fase de grupos', estado: 'Jugado',
+    idsA: ['1'], idsB: ['2'], sets: [[15, 10]], ganador: 'A'
+  };
+  const final = {
+    id: 'final', jornada: 'J1', categoria: 'IM-A', ronda: 'Final', estado: 'Jugado',
+    idsA: ['1'], idsB: ['2'], sets: [[15, 9]], ganador: 'A'
+  };
+  instance.partidos = [group, final];
+  instance.syncAllToSheets = async () => { throw new Error('conflicto remoto'); };
+  await assert.rejects(instance.guardarResultado('group', [[15, 11]]), /conflicto remoto/);
+  assert.deepEqual(group.sets, [[15, 10]]);
+  assert.equal(instance.partidos.includes(final), true);
+});
 
 test('clasifica por grupo a todos los inscritos antes de disputar los partidos', () => {
   const instance = createEngine();
